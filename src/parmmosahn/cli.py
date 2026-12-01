@@ -589,6 +589,7 @@ def fba(models, output, medium, min_flux, force):
         output_path=Path(output),
         medium_path=Path(medium) if medium else None,
         min_flux = min_flux,
+        force = force,
     )
     logger.info(f"FBA summary saved to {output}")
     
@@ -638,6 +639,7 @@ def auxotrophy(models, output, medium, threshold, force):
         output_path=Path(output),
         medium_path=Path(medium) if medium else None,
         threshold=threshold,
+        force = force,
     )
     logger.info(f"Auxotrophy screen saved to {output}")
     
@@ -678,8 +680,8 @@ def heatmap(models, output, plot, force):
         models_dir=Path(models),
         output_path=Path(output),
         plot=plot,
+        force = force,
     )
-    logger.info(f"Reaction matrix saved to {output}")
     
     return None
 
@@ -737,6 +739,7 @@ def panreactome(models, output, plot, core_threshold, cloud_threshold, force):
         plot=plot,
         core_threshold=core_threshold,
         cloud_threshold=cloud_threshold,
+        force = force,
     )
     logger.info(f"Panreactome analysis saved alongside {output}")
     
@@ -767,7 +770,7 @@ def panreactome(models, output, plot, core_threshold, cloud_threshold, force):
 def dead_ends(models, output, force):
     """Report dead-end metabolites and fully-blocked reactions in each model."""
     logger.info(f"Building dead-ends report from models in {models}...")
-    find_dead_ends(models_dir=Path(models), output_path=Path(output))
+    find_dead_ends(models_dir=Path(models), output_path=Path(output), force = force)
     logger.info(f"Dead-ends report saved to {output}")
     
     return None
@@ -825,6 +828,7 @@ def validate(models, phenotypes, output, medium, threshold, force):
         output_path=Path(output),
         medium_path=Path(medium) if medium else None,
         threshold=threshold,
+        force = force,
     )
     logger.info(f"Validation results saved to {output}")
     
@@ -884,6 +888,7 @@ def essentiality(models, output, medium, essential_fraction, min_wt_growth, forc
         medium_path=Path(medium) if medium else None,
         essential_fraction=essential_fraction,
         min_wt_growth=min_wt_growth,
+        force = force,
     )
     logger.info(f"Gene essentiality predictions saved to {output}")
     
