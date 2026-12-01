@@ -41,6 +41,7 @@ dependencies = [
     "polars>=1.0.0",      # For efficient data manipulation in curation
     "xlsxwriter>=3.0.0",  # Required by polars write_excel (curation template generation)
     "matplotlib>=3.5.0",  # Clustered heatmap plotting (analyze heatmap --plot)
+    "fastcluster>=1.3.0", # Rapid clustering methods
     "seaborn>=0.12.0",    # Statistical data visualization
 ]
 
@@ -52,14 +53,6 @@ Issues = "https://github.com/LucoDevro/PaRMMoSaHN/issues"
 [project.scripts]
 # This exposes the command 'parmmosahn' to the terminal
 parmmosahn = "parmmosahn.cli:main"
-
-[tool.black]
-line-length = 88
-target-version = ['py310', 'py311', 'py312', 'py313']
-
-[tool.isort]
-profile = "black"
-line_length = 88
 
 [tool.mypy]
 ignore_missing_imports = true

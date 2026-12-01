@@ -22,10 +22,10 @@ from scipy.cluster.hierarchy import dendrogram, linkage
 from scipy.spatial.distance import squareform
 
 import cobra as cb
-from cobra.core import Model, Solution
+from cobra.core import Model, Solution, Metabolite, Reaction
 from cobra.flux_analysis import single_gene_deletion
 
-from parmmosahn.utils import safe_init_output_file
+from parmmosahn.utils import safe_init_output_file, ToolExecutionError
 
 logger = logging.getLogger(__name__)
 
@@ -72,35 +72,57 @@ def _safe_optimize(model: Model, name: str) -> Optional[Solution]:
     except Exception as exc:
         logger.warning(f"  {name}: FBA failed ({exc}); recording as error")
         return None
+    
+    
+def _find_exchange_rxn(model: Model, compound: str | Metabolite) -> Reaction:
+    if isinstance(compound, str):
+        exchange_reaction_metabolites = {rxn: (m.id for m in rxn.metabolites)
+                                         for rxn in model.exchanges}
+        exchange_rxns_this_compound = (
+            rxn for rxn,ids in exchange_reaction_metabolites.items()
+            if any([compound in metab_id for metab_id in ids])
+            )
+        label = compound
+    elif isinstance(compound, Metabolite):
+        exchange_rxns_this_compound = (
+            rxn for rxn in model.exchanges
+            if compound in rxn.metabolites
+            )
+        label = compound.id
+    else:
+        raise ValueError(f"Unrecognised compound object type: {type(compound)}")
+            
+    try:
+        return next(exchange_rxns_this_compound)
+    except StopIteration:
+        raise ToolExecutionError(f'No exchange reaction found for this compound: {label}')
 
 
 def _apply_medium_csv(model: Model, medium_path: Path) -> None:
     """Override a model's medium from a two-column CSV (exchange_id, flux)."""
-    df = pl.read_csv(medium_path)
-    cols = df.columns
+    df = pl.read_csv(medium_path, has_header = True)
     medium: dict[str, float] = {}
-    dropped = 0
+    missing = []
     for row in df.iter_rows(named=True):
-        rxn_id = str(row[cols[0]])
         try:
-            flux = float(row[cols[1]])
-        except (TypeError, ValueError):
-            logger.warning(
-                f"Medium CSV: skipping {rxn_id} — invalid flux {row[cols[1]]!r}"
-            )
+            rxn = _find_exchange_rxn(model, row['compound'])
+            flux = row['maxFlux']
+        except ToolExecutionError:
+            missing.append(row['compound'])
             continue
         # Ensure the exchange reaction exists in this model
-        if rxn_id in model.reactions:
-            medium[rxn_id] = flux
-        else:
-            dropped += 1
-    if dropped:
-        logger.debug(
-            f"Medium CSV: {dropped} component(s) absent from model "
-            f"{getattr(model, 'id', '?')} — skipped"
-        )
+        medium[rxn.id] = flux
+
     model.medium = medium
     
+    if missing:
+        logger.warning(
+            f"Medium CSV: {len(missing)} component(s) missing in model "
+            f"{getattr(model, 'id', '?')} — skipped"
+        )
+        logger.debug(
+            f'These components are {" ".join(missing)}.')
+        
     return None
 
 
@@ -135,6 +157,7 @@ def fba_summary(
     models_dir: Path,
     output_path: Path,
     medium_path: Path | None = None,
+    min_flux: float = 1e-8,
     force: bool = False,
 ) -> Path:
     """Run FBA on every model and write a comparative TSV.
@@ -148,8 +171,9 @@ def fba_summary(
     output_path:
         Path for the output TSV file.
     medium_path:
-        Optional CSV to override each model's medium (cols: exchange_id, flux).
-        When *None* the medium already stored in each model is used.
+        Optional medium CSV to override each model's medium.
+    minimum_flux:
+        Fluxes with a flux value below this threshold will not be reported.
     force:
         Boolean flag to overwrite any existing output.
 
@@ -158,42 +182,49 @@ def fba_summary(
     Path to the written TSV.
     """
     safe_init_output_file(output_path, force = force)
+    
+    summary_path = output_path.with_suffix('.summary')
 
-    rows: list[str] = []
-    header = "strain\tstatus\tgrowth_rate\tnum_active_exchanges\tactive_exchanges"
-    rows.append(header)
+    header = "strain\tstatus\objective_value\tnum_active_exchanges"
+    flux_header = 'exchange\tflux'
+    rows = [header]
 
-    with logging_redirect_tqdm(loggers = [logger]):
-        for name, model in tqdm(_load_models(models_dir), 
-                                total = len(list(models_dir.glob("*.xml"))), 
-                                leave = False):
-            if medium_path:
-                _apply_medium_csv(model, medium_path)
-    
-            sol = _safe_optimize(model, name)
-            if sol is None:
-                rows.append(f"{name}\terror\tNA\t0\t")
-                continue
-    
-            status = sol.status
-            growth = (
-                f"{sol.objective_value:.6f}" if sol.objective_value is not None else "NA"
-            )
-    
-            # Collect exchange reactions with non-zero flux
-            active: list[str] = []
-            if sol.status == "optimal":
-                for rxn in model.exchanges:
-                    flux = sol.fluxes.get(rxn.id, 0.0)
-                    if abs(flux) > 1e-8:
-                        active.append(f"{rxn.id}={flux:.4f}")
-            active.sort()
-    
-            rows.append(f"{name}\t{status}\t{growth}\t{len(active)}\t{';'.join(active)}")
-            logger.info(f"  {name}: {status}, growth={growth}")
+    for name, model in tqdm(_load_models(models_dir), 
+                            total = len(list(models_dir.glob("*.xml"))), 
+                            leave = False):
+        if medium_path:
+            _apply_medium_csv(model, medium_path)
 
-    output_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
-    logger.info(f"FBA summary written to {output_path}")
+        sol = _safe_optimize(model, name)
+        if sol is None:
+            rows.append(f"{name}\terror\tNA\t0\t")
+            continue
+
+        status = sol.status
+        growth = (
+            f"{sol.objective_value:.6f}" if sol.objective_value is not None else "NA"
+        )
+
+        # Collect exchange reactions with non-zero flux
+        active: list[str] = []
+        if status == "optimal":
+            for rxn in model.exchanges:
+                flux = sol.fluxes.get(rxn.id, 0.0)
+                if abs(flux) > min_flux:
+                    active.append(f"{rxn.id}\t{flux:.4f}")
+        active.sort()
+        
+        rows.append(f"{name}\t{status}\t{growth}\t{len(active)}")
+        logger.debug(f"  {name}: {status}, growth={growth}")
+        
+        flux_path = output_path.with_suffix(f'.{name}.flux')
+        flux_rows = [flux_header]
+        flux_rows.extend(active)
+        flux_path.write_text("\n".join(flux_rows) + "\n", encoding="utf-8")
+
+    summary_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    logger.info(f"FBA summary written to {summary_path}")
+    logger.info('Separate files with flux distributions can be found alongside it.')
     
     return output_path
 
@@ -223,7 +254,7 @@ def auxotrophy_screen(
     output_path:
         Path for the output TSV file.
     medium_path:
-        Optional CSV to override each model's medium.
+        Optional medium CSV to override each model's medium.
     threshold:
         Growth rate below this is reported as auxotrophic (for the summary
         column only; the raw rates are always written).
@@ -245,29 +276,29 @@ def auxotrophy_screen(
     # knockout_growth[strain][component] = growth with that component removed.
     knockout_growth: dict[str, dict[str, float]] = {}
 
-    with logging_redirect_tqdm(loggers = [logger]):
-        for name, model in tqdm(_load_models(models_dir),
-                                total = len(list(models_dir.glob('*.xml'))),
-                                leave = False):
-            if medium_path:
-                _apply_medium_csv(model, medium_path)
-            strain_names.append(name)
-    
-            med = dict(model.medium)
-            all_components.update(med)
-    
-            base_sol = _safe_optimize(model, name)
-            baselines[name] = (
-                base_sol.objective_value
-                if base_sol is not None and base_sol.objective_value is not None
-                else 0.0
-            )
-    
-            ko: dict[str, float] = {}
-            for comp in sorted(med):
-                # Build a fresh medium each iteration (never mutate `med` in place):
-                # a failed optimisation then cannot leak a knocked-out component into
-                # the next test, and no explicit restore is needed.
+    for name, model in tqdm(_load_models(models_dir),
+                            total = len(list(models_dir.glob('*.xml'))),
+                            leave = False):
+        if medium_path:
+            _apply_medium_csv(model, medium_path)
+        strain_names.append(name)
+
+        med = dict(model.medium)
+        all_components.update(med)
+
+        base_sol = _safe_optimize(model, name)
+        baselines[name] = (
+            base_sol.objective_value
+            if base_sol is not None and base_sol.objective_value is not None
+            else 0.0
+        )
+        
+        ko: dict[str, float] = {}
+        for comp in sorted(med):
+            # Build a fresh medium each iteration (never mutate `med` in place):
+            # a failed optimisation then cannot leak a knocked-out component into
+            # the next test, and no explicit restore is needed.
+            with model:
                 knocked = dict(med)
                 knocked[comp] = 0.0
                 model.medium = knocked
@@ -277,7 +308,7 @@ def auxotrophy_screen(
                     if sol is not None and sol.objective_value is not None
                     else 0.0
                 )
-            knockout_growth[name] = ko
+        knockout_growth[name] = ko
 
     components = sorted(all_components)
 
@@ -285,24 +316,19 @@ def auxotrophy_screen(
     # baseline growth (knocking out something it never consumed changes nothing).
     rows: list[str] = []
     rows.append("component\t" + "\t".join(strain_names))
+    
+    # Wildtype baseline
+    rows.append("wildtype\t" + "\t".join(f"{baselines[s]:.6f}" for s in strain_names))
+    
+    # Knockout analysis results
     for comp in components:
         vals = [
             f"{knockout_growth[s].get(comp, baselines[s]):.6f}" for s in strain_names
         ]
         rows.append(f"{comp}\t" + "\t".join(vals))
 
-    # Summary row: baseline growth
-    rows.append("_baseline\t" + "\t".join(f"{baselines[s]:.6f}" for s in strain_names))
-
     output_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     logger.info(f"Auxotrophy screen written to {output_path}")
-
-    # Log predicted auxotrophies
-    for comp in components:
-        for name in strain_names:
-            growth = knockout_growth[name].get(comp, baselines[name])
-            if baselines[name] > threshold and growth < threshold:
-                logger.info(f"  Predicted auxotrophy: {name} requires {comp}")
 
     return output_path
 
@@ -327,9 +353,7 @@ def reaction_heatmap(
     output_path:
         Path for the output TSV file (the matrix).
     plot:
-        If *True*, also save a clustered heatmap as PNG next to the TSV.
-        Requires ``matplotlib`` and ``seaborn`` (install with
-        ``pip install 'parmmosahn[viz]'``).
+        Optional clustered heatmap output path.
     force:
         Boolean flag to overwrite any existing output.
 
@@ -360,11 +384,11 @@ def reaction_heatmap(
 
     output_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     logger.info(
-        f"Reaction matrix ({len(rxn_list)} reactions x {len(strain_names)} strains) written to {output_path}"
+        f"Presence/absence matrix ({len(rxn_list)} reactions x {len(strain_names)} strains) written to {output_path}"
     )
 
     if plot:
-        _plot_heatmap(plot, strain_names, rxn_list, rxn_sets, force = force)
+        _plot_heatmap(Path(plot), strain_names, rxn_list, rxn_sets, force = force)
 
     return output_path
 
@@ -672,74 +696,73 @@ def validate_phenotypes(
     tp = fp = tn = fn = 0
     seen: set[str] = set()
 
-    with logging_redirect_tqdm(loggers = [logger]):
-        for name, model in tqdm(_load_models(models_dir), 
-                                total = len(list(models_dir.glob("*.xml"))), 
-                                leave = False):
-            if name not in tests_by_strain:
-                continue
-            seen.add(name)
-    
-            # Capture the baseline medium once, before any per-test mutation, so a
-            # carbon source enabled for one test never leaks into the next.
-            if medium_path:
-                _apply_medium_csv(model, medium_path)
-            base_medium = dict(model.medium)
-    
-            for carbon_source, observed_growth in tests_by_strain[name]:
-                # Check if the exchange reaction exists
-                if carbon_source not in model.reactions:
-                    results.append(
-                        {
-                            "strain": name,
-                            "carbon_source": carbon_source,
-                            "observed": observed_growth,
-                            "predicted": False,
-                            "growth_rate": 0.0,
-                            "match": not observed_growth,
-                            "note": "exchange_not_in_model",
-                        }
-                    )
-                    if observed_growth:
-                        fn += 1
-                    else:
-                        tn += 1
-                    continue
-    
-                # Reset to baseline, then enable just this carbon source for the test.
-                medium = dict(base_medium)
-                medium[carbon_source] = 1000.0
-                model.medium = medium
-    
-                sol = _safe_optimize(model, name)
-                growth_rate = (
-                    sol.objective_value
-                    if sol is not None and sol.objective_value is not None
-                    else 0.0
-                )
-                predicted_growth = growth_rate > threshold
-    
-                match = predicted_growth == observed_growth
+    for name, model in tqdm(_load_models(models_dir), 
+                            total = len(list(models_dir.glob("*.xml"))), 
+                            leave = False):
+        if name not in tests_by_strain:
+            continue
+        seen.add(name)
+
+        # Capture the baseline medium once, before any per-test mutation, so a
+        # carbon source enabled for one test never leaks into the next.
+        if medium_path:
+            _apply_medium_csv(model, medium_path)
+        base_medium = dict(model.medium)
+
+        for carbon_source, observed_growth in tests_by_strain[name]:
+            # Check if the exchange reaction exists
+            if carbon_source not in model.reactions:
                 results.append(
                     {
                         "strain": name,
                         "carbon_source": carbon_source,
                         "observed": observed_growth,
-                        "predicted": predicted_growth,
-                        "growth_rate": growth_rate,
-                        "match": match,
-                        "note": "",
+                        "predicted": False,
+                        "growth_rate": 0.0,
+                        "match": not observed_growth,
+                        "note": "exchange_not_in_model",
                     }
                 )
-    
-                if predicted_growth and observed_growth:
-                    tp += 1
-                elif predicted_growth and not observed_growth:
-                    fp += 1
-                elif not predicted_growth and not observed_growth:
-                    tn += 1
-                else:
+                if observed_growth:
                     fn += 1
+                else:
+                    tn += 1
+                continue
+
+            # Reset to baseline, then enable just this carbon source for the test.
+            medium = dict(base_medium)
+            medium[carbon_source] = 1000.0
+            model.medium = medium
+
+            sol = _safe_optimize(model, name)
+            growth_rate = (
+                sol.objective_value
+                if sol is not None and sol.objective_value is not None
+                else 0.0
+            )
+            predicted_growth = growth_rate > threshold
+
+            match = predicted_growth == observed_growth
+            results.append(
+                {
+                    "strain": name,
+                    "carbon_source": carbon_source,
+                    "observed": observed_growth,
+                    "predicted": predicted_growth,
+                    "growth_rate": growth_rate,
+                    "match": match,
+                    "note": "",
+                }
+            )
+
+            if predicted_growth and observed_growth:
+                tp += 1
+            elif predicted_growth and not observed_growth:
+                fp += 1
+            elif not predicted_growth and not observed_growth:
+                tn += 1
+            else:
+                fn += 1
 
     # Strains present in the phenotype table but absent from the model directory.
     for strain in tests_by_strain:
@@ -826,48 +849,47 @@ def gene_essentiality(
 
     rows: list[str] = ["strain\tgene\twt_growth\tko_growth\tessential"]
 
-    with logging_redirect_tqdm(loggers = [logger]):
-        for name, model in tqdm(_load_models(models_dir), 
-                                total = len(list(models_dir.glob("*.xml"))), 
-                                leave = False):
-            if medium_path:
-                _apply_medium_csv(model, medium_path)
-    
-            wt_sol = _safe_optimize(model, name)
-            wt_growth = (
-                wt_sol.objective_value
-                if wt_sol is not None and wt_sol.objective_value is not None
-                else 0.0
+    for name, model in tqdm(_load_models(models_dir), 
+                            total = len(list(models_dir.glob("*.xml"))), 
+                            leave = False):
+        if medium_path:
+            _apply_medium_csv(model, medium_path)
+
+        wt_sol = _safe_optimize(model, name)
+        wt_growth = (
+            wt_sol.objective_value
+            if wt_sol is not None and wt_sol.objective_value is not None
+            else 0.0
+        )
+
+        if wt_growth < min_wt_growth:
+            logger.warning(
+                f"{name}: wild-type growth is {wt_growth:.6f} (below the "
+                f"{min_wt_growth:g} viability floor), skipping essentiality analysis"
             )
-    
-            if wt_growth < min_wt_growth:
-                logger.warning(
-                    f"{name}: wild-type growth is {wt_growth:.6f} (below the "
-                    f"{min_wt_growth:g} viability floor), skipping essentiality analysis"
-                )
-                continue
-    
-            logger.info(
-                f"  {name}: testing {len(model.genes)} genes (WT growth={wt_growth:.4f})..."
+            continue
+
+        logger.debug(
+            f"  {name}: testing {len(model.genes)} genes (WT growth={wt_growth:.4f})..."
+        )
+
+        try:
+            result = single_gene_deletion(model)
+        except Exception as exc:
+            logger.warning(
+                f"  {name}: single-gene deletion failed ({exc}); skipping strain"
             )
-    
-            try:
-                result = single_gene_deletion(model)
-            except Exception as exc:
-                logger.warning(
-                    f"  {name}: single-gene deletion failed ({exc}); skipping strain"
-                )
-                continue
-    
-            for _, row in result.iterrows():
-                gene_ids = row["ids"]
-                ko_growth = row["growth"] if row["growth"] is not None else 0.0
-                gene_id = next(iter(gene_ids)) if gene_ids else "unknown"
-                essential = ko_growth < essential_fraction * wt_growth
-                rows.append(
-                    f"{name}\t{gene_id}\t{wt_growth:.6f}\t{ko_growth:.6f}\t"
-                    f"{'1' if essential else '0'}"
-                )
+            continue
+
+        for _, row in result.iterrows():
+            gene_ids = row["ids"]
+            ko_growth = row["growth"] if row["growth"] is not None else 0.0
+            gene_id = next(iter(gene_ids)) if gene_ids else "unknown"
+            essential = ko_growth < essential_fraction * wt_growth
+            rows.append(
+                f"{name}\t{gene_id}\t{wt_growth:.6f}\t{ko_growth:.6f}\t"
+                f"{'1' if essential else '0'}"
+            )
 
     output_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     logger.info(f"Gene essentiality predictions written to {output_path}")
@@ -883,7 +905,7 @@ def _plot_heatmap(
     force: bool = False,
 ) -> Path:
     """Render a clustered heatmap PNG from the reaction matrix."""
-    safe_init_output_file(plot_path)
+    safe_init_output_file(plot_path, force = force)
 
     # Build numpy array
     data = np.array(
@@ -989,61 +1011,60 @@ def find_dead_ends(
     cobra_logger.setLevel(logging.WARNING)
 
     try:
-        with logging_redirect_tqdm(loggers = [logger]):
-            for name, model in tqdm(_load_models(models_dir), 
-                                    total = len(list(models_dir.glob("*.xml"))), 
-                                    leave = False):
-                mets = list(model.metabolites)
-                dead_end_ids: set[str] = set()
-                for met in mets:
-                    prods, cons = _classify_dead_end(met)
-                    if prods == 0 or cons == 0:
-                        dead_end_ids.add(met.id)
-    
-                n_total = len(mets)
-                n_dead = len(dead_end_ids)
-                dead_frac = (n_dead / n_total) if n_total else 0.0
-    
-                rxns = list(model.reactions)
-                n_rxns = len(rxns)
-                all_dead_rxns = sum(
-                    1
-                    for r in rxns
-                    if r.metabolites and all(m.id in dead_end_ids for m in r.metabolites)
+        for name, model in tqdm(_load_models(models_dir), 
+                                total = len(list(models_dir.glob("*.xml"))), 
+                                leave = False):
+            mets = list(model.metabolites)
+            dead_end_ids: set[str] = set()
+            for met in mets:
+                prods, cons = _classify_dead_end(met)
+                if prods == 0 or cons == 0:
+                    dead_end_ids.add(met.id)
+
+            n_total = len(mets)
+            n_dead = len(dead_end_ids)
+            dead_frac = (n_dead / n_total) if n_total else 0.0
+
+            rxns = list(model.reactions)
+            n_rxns = len(rxns)
+            all_dead_rxns = sum(
+                1
+                for r in rxns
+                if r.metabolites and all(m.id in dead_end_ids for m in r.metabolites)
+            )
+            prun_frac = (all_dead_rxns / n_rxns) if n_rxns else 0.0
+
+            try:
+                sol = model.optimize()
+                growth = (
+                    f"{sol.objective_value:.6f}"
+                    if sol.objective_value is not None
+                    else "NA"
                 )
-                prun_frac = (all_dead_rxns / n_rxns) if n_rxns else 0.0
-    
-                try:
-                    sol = model.optimize()
-                    growth = (
-                        f"{sol.objective_value:.6f}"
-                        if sol.objective_value is not None
-                        else "NA"
-                    )
-                    status = sol.status
-                except Exception as exc:
-                    growth = "NA"
-                    status = f"error: {exc}"
-    
-                rows.append(
-                    "\t".join(
-                        [
-                            name,
-                            str(n_total),
-                            str(n_dead),
-                            f"{dead_frac:.4f}",
-                            str(n_rxns),
-                            str(all_dead_rxns),
-                            f"{prun_frac:.4f}",
-                            growth,
-                            status,
-                        ]
-                    )
+                status = sol.status
+            except Exception as exc:
+                growth = "NA"
+                status = f"error: {exc}"
+
+            rows.append(
+                "\t".join(
+                    [
+                        name,
+                        str(n_total),
+                        str(n_dead),
+                        f"{dead_frac:.4f}",
+                        str(n_rxns),
+                        str(all_dead_rxns),
+                        f"{prun_frac:.4f}",
+                        growth,
+                        status,
+                    ]
                 )
-                logger.info(
-                    f"  {name}: {n_dead}/{n_total} dead-end mets "
-                    f"({dead_frac:.1%}), {all_dead_rxns}/{n_rxns} fully-dead-end rxns"
-                )
+            )
+            logger.info(
+                f"  {name}: {n_dead}/{n_total} dead-end mets "
+                f"({dead_frac:.1%}), {all_dead_rxns}/{n_rxns} fully-dead-end rxns"
+            )
     finally:
         cobra_logger.setLevel(prev_level)
 
