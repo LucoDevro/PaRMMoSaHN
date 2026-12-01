@@ -423,10 +423,8 @@ def analyse_panreactome(
     Path to the main reaction classification TSV.
     """
     summary_path = output_path.with_name(f"{output_path.stem}_summary.tsv")
-    jaccard_path = output_path.with_name(f"{output_path.stem}_jaccard.tsv")
-    accum_path = output_path.with_name(f"{output_path.stem}_accumulation.tsv")
 
-    for file in (output_path, summary_path, jaccard_path, accum_path):
+    for file in (output_path, summary_path):
         safe_init_output_file(file, force = force)
 
     # Stream models once, keeping only each strain's reaction-ID set so the
@@ -573,7 +571,7 @@ def jaccard_similarity(
     )
 
     if plot_path:
-        _plot_dendrogram(plot_path, output_path, strain_names)
+        _plot_dendrogram(plot_path, output_path, strain_names, force = force)
 
     return output_path
 

@@ -2,7 +2,6 @@ import logging
 import shutil
 from pathlib import Path
 from tqdm import tqdm
-from tqdm.contrib.logging import logging_redirect_tqdm
 
 import cobra as cb
 
