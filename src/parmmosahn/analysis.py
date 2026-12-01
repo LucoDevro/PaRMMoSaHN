@@ -12,7 +12,6 @@ import polars as pl
 from pathlib import Path
 from typing import Any, Iterator, Optional
 from tqdm import tqdm
-from tqdm.contrib.logging import logging_redirect_tqdm
 
 import matplotlib
 matplotlib.use("Agg")
