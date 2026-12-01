@@ -569,12 +569,18 @@ def analyze():
     help="Optional medium CSV to override model media.",
 )
 @click.option(
+    '--min-flux',
+    default = 1e-8,
+    show_default=True,
+    help = "Fluxes below this threshold will not be reported."
+)
+@click.option(
     '-f',
     '--force',
     is_flag=True,
     help = "Overwrite existing output"
 )
-def fba(models, output, medium, force):
+def fba(models, output, medium, min_flux, force):
     """Run FBA on each model and produce a comparative growth summary."""
 
     logger.info(f"Running FBA summary on models in {models}...")
@@ -582,6 +588,7 @@ def fba(models, output, medium, force):
         models_dir=Path(models),
         output_path=Path(output),
         medium_path=Path(medium) if medium else None,
+        min_flux = min_flux,
     )
     logger.info(f"FBA summary saved to {output}")
     
