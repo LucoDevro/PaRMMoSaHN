@@ -1,16 +1,24 @@
-name: parmmosahn_env
+name: parmmosahn
 channels:
   - conda-forge
   - bioconda
   - defaults
 dependencies:
-  # We leave Python somewhat loose here, because GitHub Actions will override it
-  # during the matrix testing!
   - python>=3.10
-
-  # Pin external binaries to specific minor versions
-  - bioconda::ppanggolin=2.2.*
-  - bioconda::gapseq=1.4.*
-  - bioconda::diamond=2.1.*
-  - numpy>=1.25,<2.0  # ppanggolin requires numpy<2.0
   - pip
+  - ppanggolin>=2.2
+  - gapseq>=2.0
+  - diamond>=2.1
+  - tqdm>=4.0,<5.0
+  - polars>=2.0
+  - cobra
+  - xlsxwriter
+  - openpyxl
+  - fastcluster
+  - memote
+  - click
+  - biopython
+  - matplotlib
+  - seaborn
+  - numpy
+  - scipy

@@ -43,6 +43,11 @@ dependencies = [
     "matplotlib>=3.5.0",  # Clustered heatmap plotting (analyze heatmap --plot)
     "fastcluster>=1.3.0", # Rapid clustering methods
     "seaborn>=0.12.0",    # Statistical data visualization
+    "ppanggolin>=2.2.0",
+    "gapseq>=2.0.0",
+    "diamond",
+    "tqdm>=4.0.0",
+    
 ]
 
 [project.urls]
