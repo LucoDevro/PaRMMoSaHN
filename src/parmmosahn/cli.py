@@ -21,9 +21,9 @@ from parmmosahn.analysis import (
     fba_summary, 
     auxotrophy_screen, 
     reaction_heatmap, 
-    validate_phenotypes, 
     gene_essentiality, 
     analyse_panreactome, 
+    jaccard_similarity,
     find_dead_ends,
     )
 from parmmosahn.utils import (
@@ -686,7 +686,6 @@ def heatmap(models, output, plot, force):
     return None
 
 
-#TODO: to be revisited
 @analyze.command()
 @click.option(
     "-i",
@@ -703,18 +702,12 @@ def heatmap(models, output, plot, force):
     help="Output TSV file path (additional files written alongside).",
 )
 @click.option(
-    '-p',
-    "--plot",
-    is_flag=True,
-    help="Also generate a dendrogram PNG (requires pip install 'parmmosahn[viz]' scipy).",
-)
-@click.option(
     "--core",
     'core_threshold',
     type=float,
     default=0.99,
     show_default=True,
-    help="Core if a reaction occurs in strictly more than this fraction of strains (>99% thesis convention).",
+    help="Core if a reaction occurs in strictly more than this fraction of strains.",
 )
 @click.option(
     "--cloud",
@@ -722,7 +715,7 @@ def heatmap(models, output, plot, force):
     type=float,
     default=0.05,
     show_default=True,
-    help="Unique (cloud) if a reaction occurs in strictly fewer than this fraction of strains (<5%).",
+    help="Unique (cloud) if a reaction occurs in strictly fewer than this fraction of strains.",
 )
 @click.option(
     '-f',
@@ -730,18 +723,58 @@ def heatmap(models, output, plot, force):
     is_flag=True,
     help = "Overwrite existing output"
 )
-def panreactome(models, output, plot, core_threshold, cloud_threshold, force):
+def panreactome(models, output, core_threshold, cloud_threshold, force):
     """Characterize the panreactome: core/accessory/unique reactions, Jaccard similarity, accumulation curve."""
     logger.info(f"Analyzing panreactome from models in {models}...")
     analyse_panreactome(
         models_dir=Path(models),
         output_path=Path(output),
-        plot=plot,
         core_threshold=core_threshold,
         cloud_threshold=cloud_threshold,
         force = force,
     )
     logger.info(f"Panreactome analysis saved alongside {output}")
+    
+    return None
+
+
+@analyze.command()
+@click.option(
+    "-i",
+    "--models",
+    required=True,
+    type=click.Path(exists=True),
+    help="Directory containing SBML models (.xml).",
+)
+@click.option(
+    "-o",
+    "--output",
+    required=True,
+    type=click.Path(),
+    help="Pairxise matrix TSV file path.",
+)
+@click.option(
+    '-p',
+    "--plot",
+    default = None,
+    help="Optional dendogram output path (image format deduced from extension).",
+)
+@click.option(
+    '-f',
+    '--force',
+    is_flag=True,
+    help = "Overwrite existing output"
+)
+def jaccard(models, output, plot, force):
+    """Make a Jaccard similarity analysis of the models' contents."""
+    logger.info(f"Doing a Jaccard similarity analysis of the models in {models}...")
+    jaccard_similarity(
+        models_dir = Path(models),
+        output_path = Path(output),
+        plot_path = Path(plot),
+        force = force,
+    )
+    logger.info(f'Jaccard similarity analysis saved to {output}.')
     
     return None
 
@@ -772,65 +805,6 @@ def dead_ends(models, output, force):
     logger.info(f"Building dead-ends report from models in {models}...")
     find_dead_ends(models_dir=Path(models), output_path=Path(output), force = force)
     logger.info(f"Dead-ends report saved to {output}")
-    
-    return None
-
-
-@analyze.command()
-@click.option(
-    "-i",
-    "--models",
-    required=True,
-    type=click.Path(exists=True),
-    help="Directory containing SBML models (.xml).",
-)
-@click.option(
-    "-p",
-    "--phenotypes",
-    required=True,
-    type=click.Path(exists=True),
-    help="CSV/TSV with experimental growth phenotypes (matrix or long format).",
-)
-@click.option(
-    "-o",
-    "--output",
-    required=True,
-    type=click.Path(),
-    help="Output TSV file path.",
-)
-@click.option(
-    "-m",
-    "--medium",
-    type=click.Path(exists=True),
-    default=None,
-    help="Optional base medium CSV (cols: exchange_id, flux).",
-)
-@click.option(
-    '-mg',
-    "--min-growth",
-    'threshold',
-    default=1e-3,
-    show_default=True,
-    help="Growth rate below this is considered as 'no growth'.",
-)
-@click.option(
-    '-f',
-    '--force',
-    is_flag=True,
-    help = "Overwrite existing output"
-)
-def validate(models, phenotypes, output, medium, threshold, force):
-    """Validate model predictions against experimental growth phenotypes."""
-    logger.info(f"Validating models in {models} against {phenotypes}...")
-    validate_phenotypes(
-        models_dir=Path(models),
-        phenotype_path=Path(phenotypes),
-        output_path=Path(output),
-        medium_path=Path(medium) if medium else None,
-        threshold=threshold,
-        force = force,
-    )
-    logger.info(f"Validation results saved to {output}")
     
     return None
 
