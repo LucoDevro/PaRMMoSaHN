@@ -73,6 +73,7 @@ def build_pan_model(
     output_dir: str | Path,
     blast_sens: int = 150,
     threads: int = 14,
+    gapseq_database: str | Path | None = None,
     force: bool = False,
 ) -> Path:
     """
@@ -108,23 +109,22 @@ def build_pan_model(
 
     # 3. Construct gapseq command
     cmd = [
-        "gapseq",
-        "find",
-        "-p",
-        "all",
-        "-v",
-        "1",
-        "-y",
+        "gapseq", "find",
+        "-p", "all",
+        "-v", "1",
         "-j",
         "-O",
-        "-b",
-        str(blast_sens),
-        "-f",
-        str(out_dir),  # Gapseq output directory
-        "-K",
-        str(threads),
-        str(cleaned_fasta),
+        '-M', 'prot',
+        '-A', 'diamond',
+        "-b", str(blast_sens),
+        "-f", str(out_dir),  # Gapseq output directory
+        "-K", str(threads),
     ]
+    if gapseq_database:
+        cmd.extend([
+            '-D', str(gapseq_database),
+            ])
+    cmd.append(str(cleaned_fasta))
 
     logger.info(
         "Running gapseq find. This may take a while..."
@@ -250,18 +250,12 @@ def _process_single_strain(
     match_file = matches_dir / f"{strain_name}.tsv"
     run_command(
         [
-            "diamond",
-            "blastp",
-            "-d",
-            str(db_file),
-            "-q",
-            str(genome),
-            "-o",
-            str(match_file),
-            "--min-score",
-            str(strain_bits),
-            "-p",
-            str(threads_per_strain),
+            "diamond", "blastp",
+            "-d", str(db_file),
+            "-q", str(genome),
+            "-o", str(match_file),
+            "--min-score", str(strain_bits),
+            "-p", str(threads_per_strain),
         ]
     )
 
@@ -272,38 +266,30 @@ def _process_single_strain(
     # 3c. Find Transporters
     run_command(
         [
-            "gapseq",
-            "find-transport",
-            "-K",
-            str(threads_per_strain),
-            "-b",
-            str(pan_bits),
-            "-M",
-            "prot",
-            "-f",
-            str(strain_dir),
+            "gapseq", "find-transport",
+            '-v', '1',
+            "-K", str(threads_per_strain),
+            "-b", str(pan_bits),
+            "-M", "prot",
+            "-f", str(strain_dir),
+            '-A', 'diamond',
             str(genome),
         ],
         stdout_file=log_out,
         stderr_file=log_err,
     )
 
+# TODO: revisit when new output file structure is clear
     # 3d. Draft Model
     transporter_tbl = strain_dir / f"{strain_name}-Transporter.tbl"
     run_command(
         [
-            "gapseq",
-            "draft",
-            "-r",
-            str(filtered_rxn_tbl),
-            "-t",
-            str(transporter_tbl),
-            "-b",
-            biomass,
-            "-u",
-            str(pan_bits),
-            "-f",
-            str(strain_dir),
+            "gapseq", "draft",
+            "-r", str(filtered_rxn_tbl),
+            "-t", str(transporter_tbl),
+            "-b", biomass,
+            "-u", str(pan_bits),
+            "-f", str(strain_dir),
         ],
         stdout_file=log_out,
         stderr_file=log_err,

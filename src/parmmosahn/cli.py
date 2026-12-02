@@ -150,6 +150,13 @@ def cli(ctx, verbose, quiet):
     ),
 )
 @click.option(
+    "--gapseq-db",
+    'gapseq_database',
+    default = None,
+    type = click.Path(exists = True),
+    help = "Path to gapseq database. If not provided, rely on gapseq to find it."
+)
+@click.option(
     "-t",
     "--threads",
     default=get_default_threads(),
@@ -168,6 +175,7 @@ def pan(genomes: Path | None,
         cluster_id: float = 0.80,
         cluster_cov: float = 0.60,
         threads: int = 1,
+        gapseq_database: str | Path | None = None,
         add_small: bool = False,
         occurrence: float | None = None,
         force: bool = False,
@@ -191,6 +199,7 @@ def pan(genomes: Path | None,
         cluster_id = cluster_id,
         cluster_cov = cluster_cov,
         threads=threads,
+        gapseq_database = gapseq_database,
         add_small=add_small,
         occurrence=occurrence,
         force = force,
