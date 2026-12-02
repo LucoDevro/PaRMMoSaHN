@@ -2,7 +2,6 @@ import hashlib
 import logging
 import re
 import shutil
-import threading
 from tqdm import tqdm
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -219,8 +218,6 @@ def _process_single_strain(
     biomass: str,
     threads_per_strain: int,
     gapfill: bool,
-    counter: "list[int]",
-    counter_lock: threading.Lock,
     model_id_map: dict[str, str],
 ) -> tuple[str, bool]:
     """Process a single strain end-to-end. Returns (strain_name, skipped)."""
@@ -229,19 +226,6 @@ def _process_single_strain(
     strain_dir.mkdir(exist_ok=True)
     done_marker = strain_dir / ".done"
 
-    with counter_lock:
-        counter[0] += 1
-        display_idx = counter[0]
-
-    if done_marker.exists():
-        logger.info(
-            f"[{display_idx}/{total_strains}] Skipping {strain_name} (already completed)"
-        )
-        return strain_name, True
-
-    logger.info(
-        f"[{display_idx}/{total_strains}] --- Processing strain: {strain_name} ---"
-    )
 
     log_out = strain_dir / "log.log"
     log_err = strain_dir / "log.err"
@@ -298,26 +282,16 @@ def _process_single_strain(
     # 3e. Gapfill Model (or pass through the draft model)
     draft_xml = strain_dir / "filtered-Reactions.tbl-draft.xml"
     draft_rds = strain_dir / "filtered-Reactions.tbl-draft.RDS"
-    weights_rds = strain_dir / "filtered-Reactions.tbl-rxnWeights.RDS"
-    genes_rds = strain_dir / "filtered-Reactions.tbl-rxnXgenes.RDS"
     
     xml_file = strain_dir / "filtered-Reactions.tbl.xml"
     if gapfill:
         run_command(
             [
-                "gapseq",
-                "fill",
+                "gapseq", "fill",
                 "-q",
-                "-m",
-                str(draft_rds),
-                "-n",
-                str(medium_file),
-                "-c",
-                str(weights_rds),
-                "-g",
-                str(genes_rds),
-                "-f",
-                str(strain_dir),
+                "-m", str(draft_rds),
+                "-n", str(medium_file),
+                "-f", str(strain_dir),
             ],
             stdout_file=log_out,
             stderr_file=log_err,
@@ -515,11 +489,7 @@ def derive_strain_models(
             f"Processing {total_strains} strains sequentially ({threads} threads each)"
         )
 
-    counter: list[int] = [0]
-    counter_lock = threading.Lock()
-    skipped = 0
     failed = 0
-
     with ThreadPoolExecutor(max_workers=parallel_strains) as pool:
         futures = {
             pool.submit(
@@ -536,8 +506,6 @@ def derive_strain_models(
                 biomass,
                 threads_per_strain,
                 gapfill,
-                counter,
-                counter_lock,
                 model_id_map,
             ): genome
             for genome in processed_genomes
@@ -545,9 +513,7 @@ def derive_strain_models(
         try:
             for future in tqdm(as_completed(futures), total = len(processed_genomes), leave = False):
                 try:
-                    _, was_skipped = future.result()
-                    if was_skipped:
-                        skipped += 1
+                    future.result()
                 except Exception as exc:
                     genome = futures[future]
                     failed += 1
@@ -570,10 +536,6 @@ def derive_strain_models(
             str(models_dir / strain) + '.xml'
             )
 
-    if skipped:
-        logger.info(
-            f"Skipped {skipped}/{total_strains} previously completed strains."
-        )
     generated = total_strains - failed
     if failed:
         logger.warning(

@@ -199,7 +199,6 @@ def pan(genomes: Path | None,
         cluster_id = cluster_id,
         cluster_cov = cluster_cov,
         threads=threads,
-        gapseq_database = gapseq_database,
         add_small=add_small,
         occurrence=occurrence,
         force = force,
@@ -207,7 +206,13 @@ def pan(genomes: Path | None,
     
     # --- STEP 2: Pan-model ---
     panmodel_out = output_path / "02-panmodel"
-    build_pan_model(included_fasta, panmodel_out, threads=threads, force = force)
+    build_pan_model(
+        included_fasta,
+        panmodel_out, 
+        threads=threads,
+        gapseq_database = gapseq_database,
+        force = force,
+    )
     
     logger.info(f"Pan tasks complete! Panmodel saved to {panmodel_out}")
     
