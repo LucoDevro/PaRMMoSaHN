@@ -234,10 +234,17 @@ def pan(genomes: Path | None,
 )
 @click.option(
     "-pr",
-    "--panmodel",
+    "--panmodel-rxns",
     'panmodel_rxns',
     type=click.Path(exists=True),
     help="Path to the panmodel reaction table.",
+)
+@click.option(
+    "-pt",
+    "--panmodel-transport",
+    'panmodel_transp',
+    type=click.Path(exists=True),
+    help="Path to the panmodel transporter table.",
 )
 @click.option(
     "-o",
@@ -254,12 +261,14 @@ def pan(genomes: Path | None,
     help="Medium CSV file used for gapfilling.",
 )
 @click.option(
+    '-sb',
     "--strain-bits",
     default=150,
     show_default=True,
     help="Minimum bitscore threshold for DIAMOND homolog detection in the projected strains.",
 )
 @click.option(
+    '-pb',
     "--pan-bits",
     default=150,
     show_default=True,
@@ -302,6 +311,7 @@ def project(
     strains,
     reference,
     panmodel_rxns,
+    panmodel_transp,
     output,
     medium,
     threads,
@@ -331,6 +341,7 @@ def project(
         genomes_dir=Path(strains),
         pangenome_fasta=Path(reference),
         panmodel_rxn_table=Path(panmodel_rxns),
+        panmodel_transp_table = Path(panmodel_transp),
         output_dir=Path(output),
         medium_file=Path(medium),
         threads=threads,

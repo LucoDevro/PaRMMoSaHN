@@ -102,12 +102,8 @@ def build_pan_model(
         fasta_path, output_path=out_dir / f"{fasta_path.stem}.faa"
     )
 
-    # 2. Setup log files
-    log_out = out_dir / "log.log"
-    log_err = out_dir / "log.err"
-
-    # 3. Construct gapseq command
-    cmd = [
+    # 3a. Find homology-supported reactions
+    find_cmd = [
         "gapseq", "find",
         "-p", "all",
         "-v", "1",
@@ -120,24 +116,44 @@ def build_pan_model(
         "-K", str(threads),
     ]
     if gapseq_database:
-        cmd.extend([
+        find_cmd.extend([
             '-D', str(gapseq_database),
             ])
-    cmd.append(str(cleaned_fasta))
+    find_cmd.append(str(cleaned_fasta))
 
     logger.info(
         "Running gapseq find. This may take a while..."
     )
-
-    # 4. Execute (outputs are piped directly to the log files, keeping RAM usage low)
-    run_command(cmd, stdout_file=log_out, stderr_file=log_err)
-
+    run_command(find_cmd,
+                stdout_file=out_dir / "gapseq_find.log",
+                stderr_file=out_dir / "gapseq_find.err")
+    
+    # 3b. Find homology-supported transporters
+    transport_cmd = [
+        "gapseq", "find-transport",
+        '-v', '1',
+        "-K", str(threads),
+        "-b", str(blast_sens),
+        "-M", "prot",
+        "-f", str(out_dir),
+        '-A', 'diamond',
+        str(cleaned_fasta),
+    ]
+    logger.info(
+        "Running gapseq find-transport. This may take a while..."
+    )
+    run_command(
+        transport_cmd,
+        stdout_file=out_dir / "gapseq_trans.log",
+        stderr_file=out_dir / "gapseq_trans.err",
+    )
+    
     logger.info(f"Panmodel generation complete! Results saved in {out_dir}")
 
     return out_dir
 
 
-def filter_blast_table(
+def filter_reaction_table(
     pan_reaction_table_file: Path, strain_blast_hits_file: Path, output_file: Path
 ) -> None:
     """
@@ -187,13 +203,81 @@ def filter_blast_table(
 
     # 3. Perform the joins and complex filtering lazily
     lf_filtered = (
-        lf_blast.join(lf_pan, left_on="Target", right_on="stitle", how="inner")
-        .unique(subset=["Query", "Target", "rxn", "pathway"], keep="first")
-        .sort("Repr. bitscore", descending=True)
-        .unique(subset=["Query", "pathway", "dbhit"], keep="first")
-        .sort("Query")
-        .with_columns(pl.col("Query").alias("stitle"))
-        .drop(["Query", "Target", "Repr. bitscore"])
+        lf_blast.join(lf_pan, left_on="Target", right_on="stitle", how="inner") # Join with homology matches
+        .unique(subset=["Query", "Target", "rxn", "pathway"], keep="first") # Ensure only one query-target pair per reaction set
+        .sort("Repr. bitscore", descending=True) # Sort by descending bitscore
+        .unique(subset=["Query", "pathway", "dbhit"], keep="first") # Pick the first and thus best-scoring match
+        .sort("Query") # Sort nicely by query
+        .with_columns(pl.col("Query").alias("stitle")) # Overwrite the stitle column with the matched proteins
+        .drop(["Query", "Target", "Repr. bitscore"]) # Drop the remaining columns originally from the match table
+    )
+
+    # 4. Trigger execution graph and stream to disk
+    # FIX: Added quote_style="never" to ensure safe output for gapseq
+    lf_filtered.collect().write_csv(
+        output_file, separator="\t", null_value="NA", quote_style="never"
+    )
+    
+    return None
+
+
+def filter_transporter_table(
+    pan_transporter_table_file: Path, strain_blast_hits_file: Path, output_file: Path
+) -> None:
+    """
+    Filters the panmodel transporter table based on DIAMOND blast hits using Polars LazyFrames
+    """
+    logger.debug(f"Filtering transporters based on {strain_blast_hits_file.name}")
+    
+    # 1. Setup LazyFrame for Blast Hits
+    blast_cols = [
+        "Query",
+        "Target",
+        "drop1",
+        "drop2",
+        "drop3",
+        "drop4",
+        "drop5",
+        "drop6",
+        "drop7",
+        "drop8",
+        "drop9",
+        "Repr. bitscore",
+    ]
+
+    # FIX: Added quote_char=None to prevent stray quotes from breaking chunk parsing
+    lf_blast = (
+        pl.scan_csv(
+            strain_blast_hits_file,
+            separator="\t",
+            has_header=False,
+            new_columns=blast_cols,
+            quote_char=None,
+        )
+        .select(["Query", "Target", "Repr. bitscore"])
+        .unique(subset=["Query"], keep="first")
+    )
+    
+    # 2. Setup LazyFrame for Pan-model Reactions
+    df_pan_trans = pl.read_csv(
+        pan_transporter_table_file,
+        separator="\t",
+        comment_prefix="#",
+        quote_char=None,
+        truncate_ragged_lines=True,
+        infer_schema_length=10000,
+    )
+    lf_pan_trans = df_pan_trans.lazy()
+    
+    # 3. Perform the joins and complex filtering lazily
+    lf_filtered = (
+        lf_blast.join(lf_pan_trans, left_on="Target", right_on="stitle", how="inner") # Join with homology matches
+        .unique(subset=["Query", "Target", "rea"], keep="first") # Ensure only one query-target pair per transporter set
+        .sort("Repr. bitscore", descending=True) # Sort by descending bitscore
+        .unique(subset=["Query", "rea"], keep="first") # Pick the first and thus best-scoring match
+        .sort("Query") # Sort nicely by query
+        .rename({"Query": "stitle"}) # Overwrite the stitle column with the matched proteins
+        .drop(["Target", "Repr. bitscore"]) # Drop the remaining columns originally from the match table
     )
 
     # 4. Trigger execution graph and stream to disk
@@ -212,6 +296,7 @@ def _process_single_strain(
     matches_dir: Path,
     db_file: Path,
     panmodel_rxn_table: Path,
+    panmodel_transp_table: Path,
     medium_file: Path,
     strain_bits: int,
     pan_bits: int,
@@ -243,34 +328,20 @@ def _process_single_strain(
         ]
     )
 
-    # 3b. Filter Panmodel table
+    # 3b. Filter Panmodel reaction table
     filtered_rxn_tbl = strain_dir / "filtered-Reactions.tbl"
-    filter_blast_table(panmodel_rxn_table, match_file, filtered_rxn_tbl)
+    filter_reaction_table(panmodel_rxn_table, match_file, filtered_rxn_tbl)
 
-    # 3c. Find Transporters
-    run_command(
-        [
-            "gapseq", "find-transport",
-            '-v', '1',
-            "-K", str(threads_per_strain),
-            "-b", str(pan_bits),
-            "-M", "prot",
-            "-f", str(strain_dir),
-            '-A', 'diamond',
-            str(genome),
-        ],
-        stdout_file=log_out,
-        stderr_file=log_err,
-    )
+    # 3c. Filter Panmodel transporter table
+    filtered_transp_tbl = strain_dir / 'filtered-Transporters.tbl'
+    filter_transporter_table(panmodel_transp_table, match_file, filtered_transp_tbl)
 
-# TODO: revisit when new output file structure is clear
     # 3d. Draft Model
-    transporter_tbl = strain_dir / f"{strain_name}-Transporter.tbl"
     run_command(
         [
             "gapseq", "draft",
             "-r", str(filtered_rxn_tbl),
-            "-t", str(transporter_tbl),
+            "-t", str(filtered_transp_tbl),
             "-b", biomass,
             "-u", str(pan_bits),
             "-f", str(strain_dir),
@@ -350,6 +421,7 @@ def derive_strain_models(
     genomes_dir: str | Path,
     pangenome_fasta: str | Path,
     panmodel_rxn_table: str | Path,
+    panmodel_transp_table: str | Path,
     output_dir: str | Path,
     medium_file: str | Path,
     gapfill: bool,
@@ -373,6 +445,7 @@ def derive_strain_models(
     genomes_dir = Path(genomes_dir).resolve()
     pangenome_fasta = Path(pangenome_fasta).resolve()
     panmodel_rxn_table = Path(panmodel_rxn_table).resolve()
+    panmodel_transp_table = Path(panmodel_transp_table).resolve()
     medium_file = Path(medium_file).resolve()
     output_dir = Path(output_dir).resolve()
 
@@ -500,6 +573,7 @@ def derive_strain_models(
                 matches_dir,
                 db_file,
                 panmodel_rxn_table,
+                panmodel_transp_table,
                 medium_file,
                 strain_bits,
                 pan_bits,
