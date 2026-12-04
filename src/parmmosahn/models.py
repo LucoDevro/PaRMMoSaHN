@@ -1,8 +1,6 @@
-import hashlib
 import logging
-import re
 import shutil
-import threading
+import re
 from tqdm import tqdm
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -73,6 +71,7 @@ def build_pan_model(
     output_dir: str | Path,
     blast_sens: int = 150,
     threads: int = 14,
+    gapseq_database: str | Path | None = None,
     force: bool = False,
 ) -> Path:
     """
@@ -102,43 +101,58 @@ def build_pan_model(
         fasta_path, output_path=out_dir / f"{fasta_path.stem}.faa"
     )
 
-    # 2. Setup log files
-    log_out = out_dir / "log.log"
-    log_err = out_dir / "log.err"
-
-    # 3. Construct gapseq command
-    cmd = [
-        "gapseq",
-        "find",
-        "-p",
-        "all",
-        "-v",
-        "1",
-        "-y",
+    # 3a. Find homology-supported reactions
+    find_cmd = [
+        "gapseq", "find",
+        "-p", "all",
+        "-v", "1",
         "-j",
         "-O",
-        "-b",
-        str(blast_sens),
-        "-f",
-        str(out_dir),  # Gapseq output directory
-        "-K",
-        str(threads),
-        str(cleaned_fasta),
+        '-M', 'prot',
+        '-A', 'diamond',
+        "-b", str(blast_sens),
+        "-f", str(out_dir),  # Gapseq output directory
+        "-K", str(threads),
     ]
+    if gapseq_database:
+        find_cmd.extend([
+            '-D', str(gapseq_database),
+            ])
+    find_cmd.append(str(cleaned_fasta))
 
     logger.info(
         "Running gapseq find. This may take a while..."
     )
-
-    # 4. Execute (outputs are piped directly to the log files, keeping RAM usage low)
-    run_command(cmd, stdout_file=log_out, stderr_file=log_err)
-
+    run_command(find_cmd,
+                stdout_file=out_dir / "gapseq_find.log",
+                stderr_file=out_dir / "gapseq_find.err")
+    
+    # 3b. Find homology-supported transporters
+    transport_cmd = [
+        "gapseq", "find-transport",
+        '-v', '1',
+        "-K", str(threads),
+        "-b", str(blast_sens),
+        "-M", "prot",
+        "-f", str(out_dir),
+        '-A', 'diamond',
+        str(cleaned_fasta),
+    ]
+    logger.info(
+        "Running gapseq find-transport. This may take a while..."
+    )
+    run_command(
+        transport_cmd,
+        stdout_file=out_dir / "gapseq_trans.log",
+        stderr_file=out_dir / "gapseq_trans.err",
+    )
+    
     logger.info(f"Panmodel generation complete! Results saved in {out_dir}")
 
     return out_dir
 
 
-def filter_blast_table(
+def filter_reaction_table(
     pan_reaction_table_file: Path, strain_blast_hits_file: Path, output_file: Path
 ) -> None:
     """
@@ -188,13 +202,81 @@ def filter_blast_table(
 
     # 3. Perform the joins and complex filtering lazily
     lf_filtered = (
-        lf_blast.join(lf_pan, left_on="Target", right_on="stitle", how="inner")
-        .unique(subset=["Query", "Target", "rxn", "pathway"], keep="first")
-        .sort("Repr. bitscore", descending=True)
-        .unique(subset=["Query", "pathway", "dbhit"], keep="first")
-        .sort("Query")
-        .with_columns(pl.col("Query").alias("stitle"))
-        .drop(["Query", "Target", "Repr. bitscore"])
+        lf_blast.join(lf_pan, left_on="Target", right_on="stitle", how="inner") # Join with homology matches
+        .unique(subset=["Query", "Target", "rxn", "pathway"], keep="first") # Ensure only one query-target pair per reaction set
+        .sort("Repr. bitscore", descending=True) # Sort by descending bitscore
+        .unique(subset=["Query", "pathway", "dbhit"], keep="first") # Pick the first and thus best-scoring match
+        .sort("Query") # Sort nicely by query
+        .with_columns(pl.col("Query").alias("stitle")) # Overwrite the stitle column with the matched proteins
+        .drop(["Query", "Target", "Repr. bitscore"]) # Drop the remaining columns originally from the match table
+    )
+
+    # 4. Trigger execution graph and stream to disk
+    # FIX: Added quote_style="never" to ensure safe output for gapseq
+    lf_filtered.collect().write_csv(
+        output_file, separator="\t", null_value="NA", quote_style="never"
+    )
+    
+    return None
+
+
+def filter_transporter_table(
+    pan_transporter_table_file: Path, strain_blast_hits_file: Path, output_file: Path
+) -> None:
+    """
+    Filters the panmodel transporter table based on DIAMOND blast hits using Polars LazyFrames
+    """
+    logger.debug(f"Filtering transporters based on {strain_blast_hits_file.name}")
+    
+    # 1. Setup LazyFrame for Blast Hits
+    blast_cols = [
+        "Query",
+        "Target",
+        "drop1",
+        "drop2",
+        "drop3",
+        "drop4",
+        "drop5",
+        "drop6",
+        "drop7",
+        "drop8",
+        "drop9",
+        "Repr. bitscore",
+    ]
+
+    # FIX: Added quote_char=None to prevent stray quotes from breaking chunk parsing
+    lf_blast = (
+        pl.scan_csv(
+            strain_blast_hits_file,
+            separator="\t",
+            has_header=False,
+            new_columns=blast_cols,
+            quote_char=None,
+        )
+        .select(["Query", "Target", "Repr. bitscore"])
+        .unique(subset=["Query"], keep="first")
+    )
+    
+    # 2. Setup LazyFrame for Pan-model Reactions
+    df_pan_trans = pl.read_csv(
+        pan_transporter_table_file,
+        separator="\t",
+        comment_prefix="#",
+        quote_char=None,
+        truncate_ragged_lines=True,
+        infer_schema_length=10000,
+    )
+    lf_pan_trans = df_pan_trans.lazy()
+    
+    # 3. Perform the joins and complex filtering lazily
+    lf_filtered = (
+        lf_blast.join(lf_pan_trans, left_on="Target", right_on="stitle", how="inner") # Join with homology matches
+        .unique(subset=["Query", "Target", "rea"], keep="first") # Ensure only one query-target pair per transporter set
+        .sort("Repr. bitscore", descending=True) # Sort by descending bitscore
+        .unique(subset=["Query", "rea"], keep="first") # Pick the first and thus best-scoring match
+        .sort("Query") # Sort nicely by query
+        .rename({"Query": "stitle"}) # Overwrite the stitle column with the matched proteins
+        .drop(["Target", "Repr. bitscore"]) # Drop the remaining columns originally from the match table
     )
 
     # 4. Trigger execution graph and stream to disk
@@ -213,35 +295,25 @@ def _process_single_strain(
     matches_dir: Path,
     db_file: Path,
     panmodel_rxn_table: Path,
+    panmodel_transp_table: Path,
     medium_file: Path,
     strain_bits: int,
     pan_bits: int,
     biomass: str,
     threads_per_strain: int,
     gapfill: bool,
-    counter: "list[int]",
-    counter_lock: threading.Lock,
-    model_id_map: dict[str, str],
 ) -> tuple[str, bool]:
     """Process a single strain end-to-end. Returns (strain_name, skipped)."""
     strain_name = genome.stem
+    strain_name = re.sub(r'[:.-]', '_', strain_name)
+    if strain_name != genome.stem:
+        logger.warning(f"Strain {genome.stem} has invalid characters in its name (:.-)."
+                       "These have been replaced by _, but verify whether your strain names are still unique.")
+    
+    
     strain_dir = models_workdir / strain_name
     strain_dir.mkdir(exist_ok=True)
     done_marker = strain_dir / ".done"
-
-    with counter_lock:
-        counter[0] += 1
-        display_idx = counter[0]
-
-    if done_marker.exists():
-        logger.info(
-            f"[{display_idx}/{total_strains}] Skipping {strain_name} (already completed)"
-        )
-        return strain_name, True
-
-    logger.info(
-        f"[{display_idx}/{total_strains}] --- Processing strain: {strain_name} ---"
-    )
 
     log_out = strain_dir / "log.log"
     log_err = strain_dir / "log.err"
@@ -250,88 +322,51 @@ def _process_single_strain(
     match_file = matches_dir / f"{strain_name}.tsv"
     run_command(
         [
-            "diamond",
-            "blastp",
-            "-d",
-            str(db_file),
-            "-q",
-            str(genome),
-            "-o",
-            str(match_file),
-            "--min-score",
-            str(strain_bits),
-            "-p",
-            str(threads_per_strain),
+            "diamond", "blastp",
+            "-d", str(db_file),
+            "-q", str(genome),
+            "-o", str(match_file),
+            "--min-score", str(strain_bits),
+            "-p", str(threads_per_strain),
         ]
     )
 
-    # 3b. Filter Panmodel table
+    # 3b. Filter Panmodel reaction table
     filtered_rxn_tbl = strain_dir / "filtered-Reactions.tbl"
-    filter_blast_table(panmodel_rxn_table, match_file, filtered_rxn_tbl)
+    filter_reaction_table(panmodel_rxn_table, match_file, filtered_rxn_tbl)
 
-    # 3c. Find Transporters
-    run_command(
-        [
-            "gapseq",
-            "find-transport",
-            "-K",
-            str(threads_per_strain),
-            "-b",
-            str(pan_bits),
-            "-M",
-            "prot",
-            "-f",
-            str(strain_dir),
-            str(genome),
-        ],
-        stdout_file=log_out,
-        stderr_file=log_err,
-    )
+    # 3c. Filter Panmodel transporter table
+    filtered_transp_tbl = strain_dir / 'filtered-Transporters.tbl'
+    filter_transporter_table(panmodel_transp_table, match_file, filtered_transp_tbl)
 
     # 3d. Draft Model
-    transporter_tbl = strain_dir / f"{strain_name}-Transporter.tbl"
     run_command(
         [
-            "gapseq",
-            "draft",
-            "-r",
-            str(filtered_rxn_tbl),
-            "-t",
-            str(transporter_tbl),
-            "-b",
-            biomass,
-            "-u",
-            str(pan_bits),
-            "-f",
-            str(strain_dir),
+            "gapseq", "draft",
+            "-r", str(filtered_rxn_tbl),
+            "-t", str(filtered_transp_tbl),
+            "-n", strain_name,
+            "-b", biomass,
+            "-u", str(pan_bits),
+            "-f", str(strain_dir),
         ],
         stdout_file=log_out,
         stderr_file=log_err,
     )
 
     # 3e. Gapfill Model (or pass through the draft model)
-    draft_xml = strain_dir / "filtered-Reactions.tbl-draft.xml"
-    draft_rds = strain_dir / "filtered-Reactions.tbl-draft.RDS"
-    weights_rds = strain_dir / "filtered-Reactions.tbl-rxnWeights.RDS"
-    genes_rds = strain_dir / "filtered-Reactions.tbl-rxnXgenes.RDS"
+    draft_xml = strain_dir / f"{strain_name}-draft.xml"
+    draft_rds = strain_dir / f"{strain_name}-draft.RDS"
     
-    xml_file = strain_dir / "filtered-Reactions.tbl.xml"
+    xml_file = strain_dir / f"{strain_name}.xml"
     if gapfill:
         run_command(
             [
-                "gapseq",
-                "fill",
+                "gapseq", "fill",
                 "-q",
-                "-m",
-                str(draft_rds),
-                "-n",
-                str(medium_file),
-                "-c",
-                str(weights_rds),
-                "-g",
-                str(genes_rds),
-                "-f",
-                str(strain_dir),
+                "-m", str(draft_rds),
+                "-n", str(medium_file),
+                "-f", str(strain_dir),
             ],
             stdout_file=log_out,
             stderr_file=log_err,
@@ -345,38 +380,14 @@ def _process_single_strain(
         draft_xml.unlink()
         logger.debug(f"Removed intermediate draft model {draft_xml.name}")
 
-    # 3f. Clean XML
-    final_xml = strain_dir / f"{strain_name}.xml"
-
-    if xml_file.exists():
-        xml_content = xml_file.read_text(encoding="utf-8")
-        xml_content = xml_content.replace("R_EX_", "EX_")
-        # Collision-free id assigned up front in derive_strain_models.
-        safe_model_id = model_id_map[strain_name]
-        xml_content = re.sub(
-            r'((?:id|metaid)=")filtered[-_]Reactions[._]?tbl"',
-            r"\g<1>" + safe_model_id + '"',
-            xml_content,
-        )
-        xml_content = re.sub(
-            r'(name=")filtered[-.]Reactions[._]?tbl"',
-            r"\g<1>" + strain_name + '"',
-            xml_content,
-        )
-        final_xml.write_text(xml_content, encoding="utf-8")
-        xml_file.unlink()
-        logger.debug(
-            f"Saved cleaned XML as {final_xml.name} with internal ID {safe_model_id}"
-        )
-
     # Only checkpoint once a real model is on disk. gapseq `fill` can exit 0
     # without producing an XML on degenerate input; a premature .done would make
     # a resumed run skip the strain forever with no model and silently shrink
     # the cohort. Raising here lets the strain be reported as failed and retried.
-    if not final_xml.exists():
+    if not xml_file.exists():
         raise ToolExecutionError(
             f"gapseq produced no model for {strain_name} "
-            f"(expected {final_xml.name}); strain not checkpointed."
+            f"(expected {xml_file.name}); strain not checkpointed."
         )
 
     done_marker.write_text(
@@ -390,6 +401,7 @@ def derive_strain_models(
     genomes_dir: str | Path,
     pangenome_fasta: str | Path,
     panmodel_rxn_table: str | Path,
+    panmodel_transp_table: str | Path,
     output_dir: str | Path,
     medium_file: str | Path,
     gapfill: bool,
@@ -413,6 +425,7 @@ def derive_strain_models(
     genomes_dir = Path(genomes_dir).resolve()
     pangenome_fasta = Path(pangenome_fasta).resolve()
     panmodel_rxn_table = Path(panmodel_rxn_table).resolve()
+    panmodel_transp_table = Path(panmodel_transp_table).resolve()
     medium_file = Path(medium_file).resolve()
     output_dir = Path(output_dir).resolve()
 
@@ -482,26 +495,6 @@ def derive_strain_models(
             f"({len(gbff_files) + len(faa_files)} input(s), all failed)."
         )
 
-    # Pre-assign collision-free SBML model ids. Sanitising non-alphanumerics to
-    # "_" could map two distinct strain names to the same id; resolve any clash
-    # deterministically with a short hash suffix (no change for the common case).
-    model_id_map: dict[str, str] = {}
-    used_ids: set[str] = set()
-    for genome in processed_genomes:
-        strain_name = genome.stem
-        safe = re.sub(r"[^a-zA-Z0-9_]", "_", strain_name)
-        if safe and safe[0].isdigit():
-            safe = f"M_{safe}"
-        if safe in used_ids:
-            suffix = hashlib.sha1(strain_name.encode()).hexdigest()[:6]
-            logger.warning(
-                f"Model-id collision for {strain_name!r} (sanitised to {safe!r}); "
-                f"disambiguating with suffix _{suffix}."
-            )
-            safe = f"{safe}_{suffix}"
-        used_ids.add(safe)
-        model_id_map[strain_name] = safe
-
     # Step 2: Build Diamond DB
     logger.info("Building Diamond database from pangenome...")
     db_path = output_dir / pangenome_fasta.stem
@@ -529,11 +522,7 @@ def derive_strain_models(
             f"Processing {total_strains} strains sequentially ({threads} threads each)"
         )
 
-    counter: list[int] = [0]
-    counter_lock = threading.Lock()
-    skipped = 0
     failed = 0
-
     with ThreadPoolExecutor(max_workers=parallel_strains) as pool:
         futures = {
             pool.submit(
@@ -544,24 +533,20 @@ def derive_strain_models(
                 matches_dir,
                 db_file,
                 panmodel_rxn_table,
+                panmodel_transp_table,
                 medium_file,
                 strain_bits,
                 pan_bits,
                 biomass,
                 threads_per_strain,
                 gapfill,
-                counter,
-                counter_lock,
-                model_id_map,
             ): genome
             for genome in processed_genomes
         }
         try:
             for future in tqdm(as_completed(futures), total = len(processed_genomes), leave = False):
                 try:
-                    _, was_skipped = future.result()
-                    if was_skipped:
-                        skipped += 1
+                    future.result()
                 except Exception as exc:
                     genome = futures[future]
                     failed += 1
@@ -584,10 +569,6 @@ def derive_strain_models(
             str(models_dir / strain) + '.xml'
             )
 
-    if skipped:
-        logger.info(
-            f"Skipped {skipped}/{total_strains} previously completed strains."
-        )
     generated = total_strains - failed
     if failed:
         logger.warning(

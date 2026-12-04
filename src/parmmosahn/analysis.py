@@ -108,10 +108,10 @@ def _apply_medium_csv(model: Model, medium_path: Path) -> None:
     missing = []
     for row in df.iter_rows(named=True):
         try:
-            rxn = _find_exchange_rxn(model, row['compound'])
+            rxn = _find_exchange_rxn(model, row['compounds'])
             flux = row['maxFlux']
         except ToolExecutionError:
-            missing.append(row['compound'])
+            missing.append(row['compounds'])
             continue
         # Ensure the exchange reaction exists in this model
         medium[rxn.id] = flux
