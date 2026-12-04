@@ -116,21 +116,23 @@ def clean_genbank_files(genomes_dir: Path, work_dir: Path | None = None) -> list
 
 def create_annotations_list(
     genomes_dir: Path, output_list: Path, gb_files: list[Path] | None = None
-) -> None:
+) -> int:
     """Generate the annotations.list file PPanGGOLiN needs, listing GenBank files.
 
     If *gb_files* is given those exact paths are listed (e.g. cleaned copies);
     otherwise every GenBank file under *genomes_dir* is listed.
+    
+    Returns the number of files included in the annotation list.
     """
     logger.info(f"Generating annotations list at {output_list}...")
     if gb_files is None:
         gb_files = get_genbank_files(genomes_dir)
-
+        
     with output_list.open("w", encoding="utf-8") as f:
         for gb in gb_files:
             f.write(f"{gb.name}\t{gb.resolve()}\n")
             
-    return None
+    return len(gb_files)
 
 
 def build_pangenome(
@@ -178,7 +180,13 @@ def build_pangenome(
     # copied into cleaned_genomes/ and the user's originals are left untouched).
     cleaned_dir = output_dir / "cleaned_genomes"
     gb_files = clean_genbank_files(genomes_dir, cleaned_dir)
-    create_annotations_list(genomes_dir, annotations_list, gb_files=gb_files)
+    no_genomes = create_annotations_list(genomes_dir, annotations_list, gb_files=gb_files)
+    
+    # Stop if no genomes have been found ready
+    if no_genomes < 1:
+        raise ToolExecutionError(
+            "No valid genomes were staged for the pangenome construction."
+        )
 
     # Step 2: Annotate (Build DB)
     logger.info("Running PPanGGOLiN annotate...")
@@ -214,17 +222,7 @@ def build_pangenome(
         cluster_cmd.extend(["--tmpdir", str(tmp_dir)])
     run_command(cluster_cmd, stdout_file=ppanggolin_log)
 
-    # Step 4: Extract total genome count to calculate occurrence threshold
-    logger.info("Extracting pangenome statistics...")
-    info_out = run_command(["ppanggolin", "info", "-p", str(h5_db), "--content"])
-
-    no_genomes = _parse_genome_count(info_out)
-    if no_genomes < 1:
-        raise ToolExecutionError(
-            "Could not determine a valid genome count from `ppanggolin info "
-            f"--content`. Parsed {no_genomes}. Raw output:\n{info_out}"
-        )
-
+    # Step 4: Calculate occurrence threshold
     # Users can override this via occurrence_override if they want a different fraction.
     if occurrence is not None:
         if not 0.0 < occurrence <= 1.0:
@@ -234,12 +232,12 @@ def build_pangenome(
             )
         occurrence_threshold = round(occurrence, 5)
         logger.info(
-            f"Using user-provided occurrence threshold: {occurrence_threshold} (override)."
+            f"Using user-provided occurrence threshold: {occurrence_threshold}."
         )
     else:
         occurrence_threshold = round(2 / no_genomes, 5)
         logger.info(
-            f"Calculated occurrence threshold: {occurrence_threshold} for {no_genomes} genomes."
+            f"Using autodetermined occurrence threshold: {occurrence_threshold}."
         )
 
     partitions = "all" if add_small else "softcore"

@@ -119,6 +119,13 @@ def cli(ctx, verbose, quiet):
     help="A descriptive label for the pangenome.",
 )
 @click.option(
+    '-b',
+    '--pan-bits',
+    default = 150,
+    show_default=True,
+    help = "Minimum bitscore threshold for reaction identification."
+)
+@click.option(
     '-i',
     '--identity',
     'cluster_id',
@@ -172,6 +179,7 @@ def cli(ctx, verbose, quiet):
 def pan(genomes: Path | None,
         output: Path | None,
         label: str,
+        pan_bits: int = 150,
         cluster_id: float = 0.80,
         cluster_cov: float = 0.60,
         threads: int = 1,
@@ -209,6 +217,7 @@ def pan(genomes: Path | None,
     build_pan_model(
         included_fasta,
         panmodel_out, 
+        blast_sens = pan_bits,
         threads=threads,
         gapseq_database = gapseq_database,
         force = force,
@@ -234,10 +243,17 @@ def pan(genomes: Path | None,
 )
 @click.option(
     "-pr",
-    "--panmodel",
+    "--panmodel-rxns",
     'panmodel_rxns',
     type=click.Path(exists=True),
     help="Path to the panmodel reaction table.",
+)
+@click.option(
+    "-pt",
+    "--panmodel-transport",
+    'panmodel_transp',
+    type=click.Path(exists=True),
+    help="Path to the panmodel transporter table.",
 )
 @click.option(
     "-o",
@@ -254,12 +270,14 @@ def pan(genomes: Path | None,
     help="Medium CSV file used for gapfilling.",
 )
 @click.option(
+    '-sb',
     "--strain-bits",
     default=150,
     show_default=True,
     help="Minimum bitscore threshold for DIAMOND homolog detection in the projected strains.",
 )
 @click.option(
+    '-pb',
     "--pan-bits",
     default=150,
     show_default=True,
@@ -302,6 +320,7 @@ def project(
     strains,
     reference,
     panmodel_rxns,
+    panmodel_transp,
     output,
     medium,
     threads,
@@ -331,6 +350,7 @@ def project(
         genomes_dir=Path(strains),
         pangenome_fasta=Path(reference),
         panmodel_rxn_table=Path(panmodel_rxns),
+        panmodel_transp_table = Path(panmodel_transp),
         output_dir=Path(output),
         medium_file=Path(medium),
         threads=threads,
@@ -385,7 +405,8 @@ def evaluate(models, output, excel, workers, force):
     """Run memote evaluation for a directory of models."""
     models_path = Path(models)
     output_path = Path(output)
-    excel_path = Path(excel)
+    if excel:
+        excel_path = Path(excel)
     
     t_start = time.time()
     failed = evaluate_models(models, output, workers, force)

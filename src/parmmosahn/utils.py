@@ -258,7 +258,7 @@ def run_command(
                         process.returncode, cmd, stderr=err_msg
                     )
 
-            return "\n".join(captured_stdout) if stdout_file is None else None
+            return "\n".join(captured_stdout)
 
         except subprocess.CalledProcessError as e:
             logger.error(f"Command failed: {' '.join(cmd)}")
