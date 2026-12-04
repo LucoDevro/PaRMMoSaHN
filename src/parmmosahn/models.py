@@ -1,7 +1,6 @@
-import hashlib
 import logging
-import re
 import shutil
+import re
 from tqdm import tqdm
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -303,14 +302,18 @@ def _process_single_strain(
     biomass: str,
     threads_per_strain: int,
     gapfill: bool,
-    model_id_map: dict[str, str],
 ) -> tuple[str, bool]:
     """Process a single strain end-to-end. Returns (strain_name, skipped)."""
     strain_name = genome.stem
+    strain_name = re.sub(r'[:.-]', '_', strain_name)
+    if strain_name != genome.stem:
+        logger.warning(f"Strain {genome.stem} has invalid characters in its name (:.-)."
+                       "These have been replaced by _, but verify whether your strain names are still unique.")
+    
+    
     strain_dir = models_workdir / strain_name
     strain_dir.mkdir(exist_ok=True)
     done_marker = strain_dir / ".done"
-
 
     log_out = strain_dir / "log.log"
     log_err = strain_dir / "log.err"
@@ -376,38 +379,14 @@ def _process_single_strain(
         draft_xml.unlink()
         logger.debug(f"Removed intermediate draft model {draft_xml.name}")
 
-    # 3f. Clean XML
-    final_xml = strain_dir / f"{strain_name}.xml"
-
-    if xml_file.exists():
-        xml_content = xml_file.read_text(encoding="utf-8")
-        xml_content = xml_content.replace("R_EX_", "EX_")
-        # Collision-free id assigned up front in derive_strain_models.
-        safe_model_id = model_id_map[strain_name]
-        xml_content = re.sub(
-            r'((?:id|metaid)=")filtered[-_]Reactions[._]?tbl"',
-            r"\g<1>" + safe_model_id + '"',
-            xml_content,
-        )
-        xml_content = re.sub(
-            r'(name=")filtered[-.]Reactions[._]?tbl"',
-            r"\g<1>" + strain_name + '"',
-            xml_content,
-        )
-        final_xml.write_text(xml_content, encoding="utf-8")
-        xml_file.unlink()
-        logger.debug(
-            f"Saved cleaned XML as {final_xml.name} with internal ID {safe_model_id}"
-        )
-
     # Only checkpoint once a real model is on disk. gapseq `fill` can exit 0
     # without producing an XML on degenerate input; a premature .done would make
     # a resumed run skip the strain forever with no model and silently shrink
     # the cohort. Raising here lets the strain be reported as failed and retried.
-    if not final_xml.exists():
+    if not xml_file.exists():
         raise ToolExecutionError(
             f"gapseq produced no model for {strain_name} "
-            f"(expected {final_xml.name}); strain not checkpointed."
+            f"(expected {xml_file.name}); strain not checkpointed."
         )
 
     done_marker.write_text(
@@ -515,26 +494,6 @@ def derive_strain_models(
             f"({len(gbff_files) + len(faa_files)} input(s), all failed)."
         )
 
-    # Pre-assign collision-free SBML model ids. Sanitising non-alphanumerics to
-    # "_" could map two distinct strain names to the same id; resolve any clash
-    # deterministically with a short hash suffix (no change for the common case).
-    model_id_map: dict[str, str] = {}
-    used_ids: set[str] = set()
-    for genome in processed_genomes:
-        strain_name = genome.stem
-        safe = re.sub(r"[^a-zA-Z0-9_]", "_", strain_name)
-        if safe and safe[0].isdigit():
-            safe = f"M_{safe}"
-        if safe in used_ids:
-            suffix = hashlib.sha1(strain_name.encode()).hexdigest()[:6]
-            logger.warning(
-                f"Model-id collision for {strain_name!r} (sanitised to {safe!r}); "
-                f"disambiguating with suffix _{suffix}."
-            )
-            safe = f"{safe}_{suffix}"
-        used_ids.add(safe)
-        model_id_map[strain_name] = safe
-
     # Step 2: Build Diamond DB
     logger.info("Building Diamond database from pangenome...")
     db_path = output_dir / pangenome_fasta.stem
@@ -580,7 +539,6 @@ def derive_strain_models(
                 biomass,
                 threads_per_strain,
                 gapfill,
-                model_id_map,
             ): genome
             for genome in processed_genomes
         }
