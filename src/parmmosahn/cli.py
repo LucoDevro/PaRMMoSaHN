@@ -396,7 +396,8 @@ def evaluate(models, output, excel, workers, force):
     """Run memote evaluation for a directory of models."""
     models_path = Path(models)
     output_path = Path(output)
-    excel_path = Path(excel)
+    if excel:
+        excel_path = Path(excel)
     
     t_start = time.time()
     failed = evaluate_models(models, output, workers, force)
