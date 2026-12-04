@@ -109,7 +109,7 @@ def cli(ctx, verbose, quiet):
     default="output",
     type=click.Path(),
     show_default=True,
-    help="Target base directory for pan-related output (creates 01-pangenome/ and 02-panmodel/ inside).",
+    help="Output directory.",
 )
 @click.option(
     "-l",
@@ -199,10 +199,9 @@ def pan(genomes: Path | None,
     logger.info(f"Building pangenome and panmodel '{label}'...")
     
     # --- STEP 1: Pangenome ---
-    pangenome_out = output_path / "01-pangenome"
     included_fasta = build_pangenome(
         genomes,
-        pangenome_out,
+        output_path,
         label,
         cluster_id = cluster_id,
         cluster_cov = cluster_cov,
@@ -213,17 +212,16 @@ def pan(genomes: Path | None,
     )
     
     # --- STEP 2: Pan-model ---
-    panmodel_out = output_path / "02-panmodel"
     build_pan_model(
         included_fasta,
-        panmodel_out, 
+        output_path, 
         blast_sens = pan_bits,
         threads=threads,
         gapseq_database = gapseq_database,
         force = force,
     )
     
-    logger.info(f"Pan tasks complete! Panmodel saved to {panmodel_out}")
+    logger.info(f"Pan tasks complete! Panmodel saved to {output_path}")
     
     return None
 

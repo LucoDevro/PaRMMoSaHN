@@ -170,8 +170,6 @@ def build_pangenome(
     genomes_dir = Path(genomes_dir)
     output_dir = Path(output_dir)
     
-    safe_init_output_dir(output_dir, force = force)
-
     annotations_list = output_dir / "annotations.list"
     h5_db = output_dir / "pangenome.h5"
     ppanggolin_log = output_dir / "ppanggolin.log"

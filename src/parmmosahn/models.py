@@ -92,8 +92,6 @@ def build_pan_model(
     if not fasta_path.exists():
         raise FileNotFoundError(f"Pangenome FASTA not found at: {fasta_path}")
         
-    safe_init_output_dir(out_dir, force=force)
-
     # 1. Prepare input: clean into a derived copy so the source representatives FASTA
     #    is never mutated in place — a re-run or any external consumer must still
     #    see the original headers.
