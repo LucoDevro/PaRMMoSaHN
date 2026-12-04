@@ -345,6 +345,7 @@ def _process_single_strain(
             "gapseq", "draft",
             "-r", str(filtered_rxn_tbl),
             "-t", str(filtered_transp_tbl),
+            "-n", strain_name,
             "-b", biomass,
             "-u", str(pan_bits),
             "-f", str(strain_dir),
@@ -354,10 +355,10 @@ def _process_single_strain(
     )
 
     # 3e. Gapfill Model (or pass through the draft model)
-    draft_xml = strain_dir / "filtered-Reactions.tbl-draft.xml"
-    draft_rds = strain_dir / "filtered-Reactions.tbl-draft.RDS"
+    draft_xml = strain_dir / f"{strain_name}-draft.xml"
+    draft_rds = strain_dir / f"{strain_name}-draft.RDS"
     
-    xml_file = strain_dir / "filtered-Reactions.tbl.xml"
+    xml_file = strain_dir / f"{strain_name}.xml"
     if gapfill:
         run_command(
             [
