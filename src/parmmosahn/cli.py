@@ -119,6 +119,13 @@ def cli(ctx, verbose, quiet):
     help="A descriptive label for the pangenome.",
 )
 @click.option(
+    '-b',
+    '--pan-bits',
+    default = 150,
+    show_default=True,
+    help = "Minimum bitscore threshold for reaction identification."
+)
+@click.option(
     '-i',
     '--identity',
     'cluster_id',
@@ -172,6 +179,7 @@ def cli(ctx, verbose, quiet):
 def pan(genomes: Path | None,
         output: Path | None,
         label: str,
+        pan_bits: int = 150,
         cluster_id: float = 0.80,
         cluster_cov: float = 0.60,
         threads: int = 1,
@@ -209,6 +217,7 @@ def pan(genomes: Path | None,
     build_pan_model(
         included_fasta,
         panmodel_out, 
+        blast_sens = pan_bits,
         threads=threads,
         gapseq_database = gapseq_database,
         force = force,
