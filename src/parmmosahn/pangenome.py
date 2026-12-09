@@ -1,5 +1,4 @@
 import logging
-import re
 import shutil
 from pathlib import Path
 
@@ -27,31 +26,6 @@ def _summarize_ppanggolin_log(log_path: Path) -> None:
     logger.info(f"Full PPanGGOLiN output saved to {log_path}")
     
     return None
-
-
-def _parse_genome_count(info_output: str | None) -> int:
-    """Extract the genome count from ``ppanggolin info --content`` output.
-
-    PPanGGOLiN 2.2.x prints a ``Genomes: N`` line. We anchor on that key/value
-    shape so an unrelated line that merely mentions the word (e.g. ``Genomes
-    with no genes: 0``) cannot be mistaken for the count. Falls back to the
-    first integer on any ``Genomes`` line for other formats. Returns 0 if no
-    plausible count is found.
-    """
-    if not info_output:
-        return 0
-    # Preferred: an explicit "Genomes: N" / "Genomes = N" key/value line.
-    m = re.search(r"\bGenomes\b\s*[:=]\s*([\d,]+)", info_output)
-    if m:
-        return int(m.group(1).replace(",", ""))
-    # Fallback for older/edge formats: first integer on a "Genomes" line.
-    for line in info_output.splitlines():
-        if "Genomes" in line:
-            digits = re.search(r"(\d[\d,]*)", line)
-            if digits:
-                return int(digits.group(1).replace(",", ""))
-            
-    return 0
 
 
 def get_genbank_files(genomes_dir: Path) -> list[Path]:
