@@ -4,6 +4,7 @@ import os
 import re
 import platform
 import shutil
+import gzip
 import subprocess
 import tempfile
 import threading
@@ -116,6 +117,27 @@ def safe_init_output_file(output_file: Path | str, force: bool = False) -> None:
             )
         
     return None
+
+
+def read_file(file: str | Path, mode: str = "t"):
+    """
+    Open the appropriate file handle for a genome file.
+    
+    Automatically distinguishes between compressed and uncompressed files based on the file extension.
+    
+    Args:
+        file (str | Path): genome file to open
+        mode (str): file mode (text ('t'; default) or binary ('b'))
+        
+    Returns:
+        handle: A file handle to open the genome file
+    """
+    if '.gz' in Path(file).suffixes:
+        open_file = gzip.open(file, mode = f'r{mode}')
+    else:
+        open_file = open(file, mode = 'r')
+        
+    return open_file
         
         
 def get_default_threads() -> int:
