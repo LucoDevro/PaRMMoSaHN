@@ -306,7 +306,7 @@ def pan(genomes: Path | None,
     "--workers",
     default=None,
     type=int,
-    help="Number of concurrent workers. Default: threads//4. Account for ~1.5 GB RAM per worker.",
+    help="Number of concurrent workers. Default: threads//4. Account for ~0.7 GB RAM per worker.",
 )
 @click.option(
     '-f',
@@ -504,6 +504,13 @@ def curate(source_models, curated_models, db, force):
     help="Directory for the polished models.",
 )
 @click.option(
+    "-m",
+    "--gene-mappings",
+    "gene_mappings",
+    default = None,
+    help="Optional folder holding the *.gene_mapping.tsv files for matching Bakta annotations.",
+)
+@click.option(
     "--bigg",
     'rename_to_bigg',
     is_flag=True,
@@ -519,17 +526,25 @@ def curate(source_models, curated_models, db, force):
     is_flag=True,
     help = "Overwrite existing output"
 )
-def polish(models, output, rename_to_bigg, force):
+def polish(models, output, gene_mappings, rename_to_bigg, force):
     """Polish a folder of models by enriching cross-refs."""
     models_path = Path(models)
     output_path = Path(output)
+    if gene_mappings:
+        gene_mappings = Path(gene_mappings)
 
     xml_count = len(list(models_path.glob("*.xml")))
     logger.debug(f"Input:  {models_path} ({xml_count} models)")
     logger.debug(f"Output: {output_path}")
 
     t_start = time.time()
-    polish_models(models_path, output_path, rename=rename_to_bigg, force = force)
+    polish_models(
+        models_path, 
+        output_path, 
+        proteomes_dir = gene_mappings, 
+        rename=rename_to_bigg, 
+        force = force
+    )
     logger.info(
         f"Enriched models saved to {output_path} ({format_elapsed(time.time() - t_start)} total)"
     )
