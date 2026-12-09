@@ -8,14 +8,12 @@ import subprocess
 import tempfile
 import threading
 import click
+import gb_io
 from collections import deque
 from pathlib import Path
-from typing import Any, Generator
+from typing import Any
 from importlib.resources import as_file, files
 
-from Bio import SeqIO
-from Bio.Seq import Seq
-from Bio.SeqRecord import SeqRecord
 
 logger = logging.getLogger(__name__)
 
@@ -291,54 +289,40 @@ def run_command(
 def extract_proteome_from_gbff(gbff_path: Path, output_faa_path: Path) -> Path:
     """
     Extracts translated CDS features from a GenBank flat file into a FASTA file.
-
-    Architectural notes:
-    - Yields features generator-style to maintain low memory overhead.
-    - Uses TemporaryDirectory for safe temporary file creation.
     """
     if output_faa_path.exists():
-        logger.info(
+        logger.warning(
             f"Proteome already exists at {output_faa_path}. Skipping extraction."
         )
         return output_faa_path
 
-    def _generate_proteins() -> Generator[SeqRecord, None, None]:
-        with open(gbff_path, "r") as handle:
-            for record in SeqIO.parse(handle, "genbank"):
-                for feature in record.features:
-                    if feature.type == "CDS":
-                        translation = feature.qualifiers.get("translation", [None])[0]
-                        if not translation:
-                            continue
-
-                        # Prefer protein_id, fallback to locus_tag, then feature ID
-                        seq_id = feature.qualifiers.get(
-                            "protein_id",
-                            feature.qualifiers.get("locus_tag", ["unknown_id"]),
-                        )[0]
-
-                        yield SeqRecord(
-                            Seq(translation),
-                            id=seq_id,
-                            description=f"Extracted from {record.id}",
-                        )
-
     try:
-        with tempfile.TemporaryDirectory(dir=output_faa_path.parent) as temp_dir:
-            temp_path = Path(temp_dir) / "temp.faa"
-
-            with open(temp_path, "w") as temp_out:
-                count = SeqIO.write(_generate_proteins(), temp_out, "fasta")
-
-            if count == 0:
-                logger.warning(f"No CDS translations found in {gbff_path}!")
-
-            # Move from temp dir to final target
-            temp_path.replace(output_faa_path)
-            logger.debug(
-                f"Successfully extracted {count} proteins to {output_faa_path}"
-            )
-
+        lines = []
+        with open(gbff_path, 'r') as genbank_handle:
+            for record in gb_io.iter(genbank_handle):
+                for feature in record.features:
+                    if feature.kind == 'CDS':
+                        protein_id = None
+                        sequence = None
+                        for qualifier in feature.qualifiers:
+                            match qualifier.key:
+                                case 'protein_id':
+                                    protein_id = qualifier.value
+                                case 'translation':
+                                    sequence = qualifier.value
+                                case _:
+                                    continue
+                            if protein_id and sequence:
+                                lines.append(f">{protein_id}\n")
+                                lines.append(sequence + "\n")
+                                break
+        if not lines:
+            logger.warning(f"No CDS translations found in {gbff_path}!")
+        
+        atomic_write_text(output_faa_path, ''.join(lines))
+        
+        logger.debug(f"Successfully extracted {len(lines)} proteins to {output_faa_path}")
+    
     except Exception as e:
         logger.error(f"Failed to extract proteome from {gbff_path}: {e}")
         raise
@@ -353,26 +337,33 @@ def extract_gene_id_mapping(gbff_path: Path, output_tsv: Path) -> Path:
     ``RefSeq:``.  Writes a two-column TSV (protein_id \\t refseq_accession).
     """
     mapping: dict[str, str] = {}
-    with open(gbff_path, "r") as handle:
-        for record in SeqIO.parse(handle, "genbank"):
+    with open(gbff_path, "rb") as handle:
+        for record in gb_io.iter(handle):
             for feature in record.features:
-                if feature.type != "CDS":
+                if feature.kind != 'CDS':
                     continue
-                protein_id = feature.qualifiers.get("protein_id", [None])[0]
-                if not protein_id:
-                    continue
-                for xref in feature.qualifiers.get("db_xref", []):
-                    if xref.startswith("RefSeq:"):
-                        mapping[protein_id] = xref.split(":", 1)[1]
+                
+                protein_id = None
+                refseq_id = None
+                for qualifier in feature.qualifiers:
+                    match qualifier.key:
+                        case 'protein_id':
+                            protein_id = qualifier.value
+                        case 'db_xref':
+                            xref = qualifier.value
+                            if xref.startswith("RefSeq:"):
+                                refseq_id = xref.split(":", 1)[1]
+                        case _:
+                            continue
+                    if protein_id and refseq_id:
+                        mapping[protein_id] = refseq_id
                         break
+    
+    lines = [f'{k}\t{v}' for k,v in mapping.items()]
+    atomic_write_text(output_tsv, "\n".join(lines))
+        
+    logger.debug(f"Gene ID mapping: {len(mapping)} RefSeq accessions from {gbff_path.name}")
 
-    atomic_write_text(
-        output_tsv,
-        "\n".join(f"{k}\t{v}" for k, v in mapping.items()) + "\n",
-    )
-    logger.debug(
-        f"Gene ID mapping: {len(mapping)} RefSeq accessions from {gbff_path.name}"
-    )
     return output_tsv
 
 
