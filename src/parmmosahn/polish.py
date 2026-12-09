@@ -36,10 +36,10 @@ _SBO = {
 }
 
 # Pattern for gapseq-mangled gene IDs:
-#   {accession}_{version}_{start}_{end}  e.g. AEP93129_1_1_308
+#   {accession}_{version}  e.g. AEP93129_1
 # We recover {accession}.{version} as the NCBI protein accession.
 # Handles underscore-containing prefixes like NP_391935_1_1_308 → NP_391935.1
-_GENE_ID_RE = re.compile(r"^(?P<acc>[A-Za-z]{2,3}_?\d+)_(?P<ver>\d+)_\d+_\d+$")
+_GENE_ID_RE = re.compile(r"^(?P<acc>[A-Za-z]{2,3}_?\d+)_(?P<ver>\d+)$")
 
 # Exchange reaction ID pattern for gapseq/SEED models: EX_cpd#####_e0
 _SEED_EXCHANGE_RE = re.compile(r"^EX_(cpd\d+)_e0$")
@@ -60,28 +60,8 @@ _SEED_TO_BIGG_COMPARTMENT = {"c0": "c", "e0": "e", "p0": "p"}
 #   G_gnl_Bakta_{assembly}_{ver}_{locus}_{start}_{end}
 #   e.g. G_gnl_Bakta_GCF_000144625_1_00215_3_298
 _BAKTA_GENE_ID_RE = re.compile(
-    r"^(?:G_)?gnl_Bakta_(?P<core>.+)_(?P<start>\d+)_(?P<end>\d+)$"
+    r"^(?:G_)?gnl_Bakta_(?P<core>.+)_(?P<counter>\d+)$"
 )
-
-
-def _core_to_bakta_protein_id(core: str) -> str:
-    """Reconstruct a GenBank protein_id from the underscore-flattened core.
-
-    ``GCF_000144625_1_00215`` → ``gnl|Bakta|GCF_000144625.1_00215``
-
-    The assembly accession follows the pattern ``GCF_NNNNNNNNN_V`` where
-    V is the version digit.  We restore the ``.`` between the accession
-    number and the version, then reattach the locus suffix.
-    """
-    # Split: ['GCF', '000144625', '1', '00215']
-    parts = core.split("_")
-    if len(parts) >= 4:
-        # GCF_000144625.1_00215  (prefix_number.version_locus)
-        accession = f"{parts[0]}_{parts[1]}.{parts[2]}"
-        locus = "_".join(parts[3:])
-        return f"gnl|Bakta|{accession}_{locus}"
-    
-    return f"gnl|Bakta|{core}"
 
 
 def load_gene_mapping(tsv_path: Path) -> dict[str, str]:
@@ -167,8 +147,8 @@ def annotate_genes(
     """Recover NCBI protein accessions from gapseq-mangled gene IDs.
 
     Supports two ID formats:
-    - NCBI-style: ``AEP93129_1_1_308`` → ``AEP93129.1``
-    - Bakta-style: ``G_gnl_Bakta_GCF_000144625_1_00215_3_298``
+    - NCBI-style: ``AEP93129_1`` → ``AEP93129.1``
+    - Bakta-style: ``G_gnl_Bakta_{label}_{gene_counter}`` → ``gnl|Bakta|{label}_{gene_counter}``
       → looked up via *gene_mapping* dict (protein_id → RefSeq accession)
 
     Returns the number of genes annotated.
@@ -188,17 +168,15 @@ def annotate_genes(
         if gene_mapping:
             bm = _BAKTA_GENE_ID_RE.match(gene.id)
             if bm:
-                bakta_id = _core_to_bakta_protein_id(bm.group("core"))
+                core = bm.group('core')
+                gene_counter = bm.group('counter')
+                bakta_id = f'gnl|Bakta|{core}_{gene_counter}'
                 ncbi_acc = gene_mapping.get(bakta_id)
                 if ncbi_acc and _add_annotation(gene, "ncbiprotein", ncbi_acc):
                     count += 1
 
-    if count == 0 and any("Bakta" in g.id or "gnl" in g.id for g in model.genes):
-        logger.warning(
-            "No NCBI protein accessions recovered. Gene IDs appear to be "
-            "Bakta-style. Ensure .gene_mapping.tsv files exist in the "
-            "proteomes/ directory (generated from GenBank db_xref fields)."
-        )
+    if count == 0:
+        logger.warning("No NCBI protein accessions have been recovered.")
         
     return count
 
