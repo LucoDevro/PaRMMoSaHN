@@ -20,6 +20,10 @@ from Bio.SeqRecord import SeqRecord
 logger = logging.getLogger(__name__)
 
 
+GENBANK_EXTENSIONS = (".gbff", ".gbk", ".gb", ".gbff.gz", ".gbk.gz", ".gb.gz")
+FASTA_EXTENSIONS = ('.faa', '.fasta', '.fa', ".faa.gz", ".fasta.gz", ".fa.gz")
+
+
 class ToolExecutionError(Exception):
     pass
 

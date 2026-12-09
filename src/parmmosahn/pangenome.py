@@ -7,13 +7,10 @@ from parmmosahn.utils import (
     ToolExecutionError,
     atomic_write_text,
     run_command,
-    safe_init_output_dir,
+    GENBANK_EXTENSIONS
     )
 
 logger = logging.getLogger(__name__)
-
-
-_GBK_EXTENSIONS = (".gbff", ".gbk", ".gb")
 
 
 def _summarize_ppanggolin_log(log_path: Path) -> None:
@@ -60,7 +57,7 @@ def _parse_genome_count(info_output: str | None) -> int:
 def get_genbank_files(genomes_dir: Path) -> list[Path]:
     """Helper to find all genbank extensions."""
     files: list[Path] = []
-    for ext in _GBK_EXTENSIONS:
+    for ext in GENBANK_EXTENSIONS:
         files.extend(genomes_dir.glob(f'*{ext}'))
         
     return files

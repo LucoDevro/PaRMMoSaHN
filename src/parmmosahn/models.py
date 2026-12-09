@@ -15,13 +15,11 @@ from parmmosahn.utils import (
     extract_proteome_from_gbff,
     run_command,
     safe_init_output_dir,
+    GENBANK_EXTENSIONS,
+    FASTA_EXTENSIONS,
 )
 
 logger = logging.getLogger(__name__)
-
-
-_GENBANK_EXTENSIONS = (".gbff", ".gbk", ".gb")
-_FASTA_EXTENSIONS = ('.faa', '.fasta', '.fa')
 
 
 def clean_fasta_file(fasta_path: Path, output_path: Path | None = None) -> Path:
@@ -437,12 +435,12 @@ def derive_strain_models(
         safe_init_output_dir(d, force=force)
 
     # Collect both file types
-    faa_files = [f for f in genomes_dir.iterdir() if f.suffix in _FASTA_EXTENSIONS]
-    gbff_files = [f for f in genomes_dir.iterdir() if f.suffix in _GENBANK_EXTENSIONS]
+    faa_files = [f for f in genomes_dir.iterdir() if f.suffix in FASTA_EXTENSIONS]
+    gbff_files = [f for f in genomes_dir.iterdir() if f.suffix in GENBANK_EXTENSIONS]
 
     if not faa_files and not gbff_files:
         raise FileNotFoundError(
-            f"No Fasta or Genbank files found in {genomes_dir}. Use one of these extensions: {', '.join(_FASTA_EXTENSIONS)}, {', '.join(_GENBANK_EXTENSIONS)}."
+            f"No Fasta or Genbank files found in {genomes_dir}. Use one of these extensions: {', '.join(FASTA_EXTENSIONS)}, {', '.join(GENBANK_EXTENSIONS)}."
             )
 
     # 1. Prepare Genomes (Extract GBFFs and isolate FAAs)
