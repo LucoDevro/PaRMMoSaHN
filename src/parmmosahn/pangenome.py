@@ -1,6 +1,8 @@
 import logging
 import shutil
 from pathlib import Path
+from functools import partial
+from tqdm.contrib.concurrent import thread_map
 
 from parmmosahn.utils import (
     open_file,
@@ -22,7 +24,7 @@ def get_genbank_files(genomes_dir: Path) -> list[Path]:
     return files
 
 
-def clean_genbank_files(genomes_dir: Path, cleaned_dir: Path) -> list[Path]:
+def clean_genbank_files(genomes_dir: Path, cleaned_dir: Path, threads: int) -> list[Path]:
     """Return the GenBank files to feed PPanGGOLiN, cleaning curly apostrophes.
 
     Non-destructive: files that need cleaning are rewritten as copies in
@@ -31,19 +33,7 @@ def clean_genbank_files(genomes_dir: Path, cleaned_dir: Path) -> list[Path]:
     *work_dir* is ``None`` no copies are written and the original paths are
     returned unchanged.
     """
-    logger.info(
-        f"Checking for problematic characters in GenBank files in {genomes_dir}..."
-    )
-    gb_files = get_genbank_files(genomes_dir)
-
-    if not gb_files:
-        logger.error(f"No Genbank files found in {genomes_dir}.")
-        return []
-
-    gb_paths: list[Path] = []
-    n_cleaned = 0
-    n_originals = len(gb_files)
-    for gb_path in gb_files:
+    def _clean_one_genbank_file(gb_path: Path, cleaned_dir: Path) -> bool:
         try:
             with open_file(gb_path) as gb_handle:
                 content = gb_handle.read()
@@ -55,12 +45,33 @@ def clean_genbank_files(genomes_dir: Path, cleaned_dir: Path) -> list[Path]:
             cleaned_dir.mkdir(parents=True, exist_ok=True)
             cleaned_path = cleaned_dir / gb_path.name
             atomic_write_text(cleaned_path, content.replace("’", ""))
-            gb_paths.append(cleaned_path)
-            n_cleaned += 1
-            n_originals -= 1
+            result_path = cleaned_path
+            cleaned = True
         else:
-            gb_paths.append(gb_path)
+            result_path = gb_path
+            cleaned = False
+            
+        return result_path, cleaned
+    
+    logger.info(
+        f"Checking for problematic characters in GenBank files in {genomes_dir}..."
+    )
+    gb_files = get_genbank_files(genomes_dir)
 
+    if not gb_files:
+        logger.error(f"No Genbank files found in {genomes_dir}.")
+        return []
+    
+    results = thread_map(partial(_clean_one_genbank_file, 
+                                 cleaned_dir = cleaned_dir
+                                 ),
+                         gb_files,
+                         max_workers = threads,
+                         leave = False)
+    gb_paths, cleaned = map(list, zip(*results))
+    
+    n_cleaned = sum(cleaned)
+    n_originals = len(gb_files) - n_cleaned
     if n_cleaned:
         logger.info(
             f"Wrote {n_cleaned} cleaned GenBank file(s) in {cleaned_dir}. "
@@ -128,7 +139,7 @@ def build_pangenome(
     # Step 1: Pre-process inputs (non-destructive: any file needing cleaning is
     # copied into cleaned_genomes/ and the user's originals are left untouched).
     cleaned_dir = output_dir / "cleaned_genomes"
-    gb_files = clean_genbank_files(genomes_dir, cleaned_dir)
+    gb_files = clean_genbank_files(genomes_dir, cleaned_dir, threads)
     no_genomes = create_annotations_list(gb_files, annotations_list)
     
     # Stop if no genomes have been found ready
@@ -221,7 +232,7 @@ def build_pangenome(
     # and fail much later with a confusing error. Counted by streaming so a large
     # "all" proteome is not read into memory.
     with open_file(extracted_fasta) as fh:
-        n_families = len([line for line in fh if line.startswith(">")])
+        n_families = len((line for line in fh if line.startswith(">")))
     if n_families == 0:
         raise ToolExecutionError(
             f"PPanGGOLiN produced an empty protein-family FASTA "
