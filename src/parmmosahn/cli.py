@@ -161,7 +161,7 @@ def cli(ctx, verbose, quiet):
     'gapseq_database',
     default = None,
     type = click.Path(exists = True),
-    help = "Path to gapseq database. If not provided, rely on gapseq to find it."
+    help = "Custom path to gapseq database. [default: gapseq's default]"
 )
 @click.option(
     "-t",
