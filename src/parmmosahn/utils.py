@@ -87,15 +87,22 @@ def atomic_write_text(path: Path, text: str | bytes) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     gzipped = '.gz' in path.suffixes
     
-    with tempfile.NamedTemporaryFile() as temp_handle:
-        tmp = temp_handle.name
-        if gzipped:
-            with gzip.GzipFile(fileobj = temp_handle, mode = 'wb') as handle:
+    fd, tmp = tempfile.mkstemp(dir = path.parent, prefix = f'.{path.name}.', suffix = ".tmp")
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            if gzipped:
+                with gzip.GzipFile(fileobj = handle, mode = 'wb') as gz_handle:
+                    gz_handle.write(text)
+            else:
                 handle.write(text)
-        else:
-            temp_handle.write(text)
-        shutil.copy(tmp, path)
-        
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+    
     return path
         
         
@@ -321,7 +328,7 @@ def extract_proteome_from_gbff(gbff_path: Path, output_faa_path: Path) -> Path:
 
     try:
         lines = []
-        with open(gbff_path, 'r') as genbank_handle:
+        with open_file(gbff_path, 'rb') as genbank_handle:
             for record in gb_io.iter(genbank_handle):
                 for feature in record.features:
                     if feature.kind == 'CDS':
@@ -336,13 +343,13 @@ def extract_proteome_from_gbff(gbff_path: Path, output_faa_path: Path) -> Path:
                                 case _:
                                     continue
                             if protein_id and sequence:
-                                lines.append(f">{protein_id}\n")
-                                lines.append(sequence + "\n")
+                                lines.append(f">{protein_id}")
+                                lines.append(sequence)
                                 break
         if not lines:
             logger.warning(f"No CDS translations found in {gbff_path}!")
         
-        atomic_write_text(output_faa_path, ''.join(lines))
+        atomic_write_text(output_faa_path, '\n'.join(lines))
         
         logger.debug(f"Successfully extracted {len(lines)} proteins to {output_faa_path}")
     
@@ -359,33 +366,38 @@ def extract_gene_id_mapping(gbff_path: Path, output_tsv: Path) -> Path:
     Parses CDS features and extracts ``db_xref`` entries that start with
     ``RefSeq:``.  Writes a two-column TSV (protein_id \\t refseq_accession).
     """
-    mapping: dict[str, str] = {}
-    with open(gbff_path, "rb") as handle:
-        for record in gb_io.iter(handle):
-            for feature in record.features:
-                if feature.kind != 'CDS':
-                    continue
-                
-                protein_id = None
-                refseq_id = None
-                for qualifier in feature.qualifiers:
-                    match qualifier.key:
-                        case 'protein_id':
-                            protein_id = qualifier.value
-                        case 'db_xref':
-                            xref = qualifier.value
-                            if xref.startswith("RefSeq:"):
-                                refseq_id = xref.split(":", 1)[1]
-                        case _:
-                            continue
-                    if protein_id and refseq_id:
-                        mapping[protein_id] = refseq_id
-                        break
+    try:
+        mapping: dict[str, str] = {}
+        with open_file(gbff_path, "rb") as handle:
+            for record in gb_io.iter(handle):
+                for feature in record.features:
+                    if feature.kind == 'CDS':
+                        protein_id = None
+                        refseq_id = None
+                        for qualifier in feature.qualifiers:
+                            match qualifier.key:
+                                case 'protein_id':
+                                    protein_id = qualifier.value
+                                case 'db_xref':
+                                    xref = qualifier.value
+                                    if xref.startswith("RefSeq:"):
+                                        refseq_id = xref.split(":", 1)[1]
+                                    else:
+                                        continue
+                                case _:
+                                    continue
+                            if protein_id and refseq_id:
+                                mapping[protein_id] = refseq_id
+                                break
     
-    lines = [f'{k}\t{v}' for k,v in mapping.items()]
-    atomic_write_text(output_tsv, "\n".join(lines))
+        lines = [f'{k}\t{v}' for k,v in mapping.items()]
+        atomic_write_text(output_tsv, "\n".join(lines))
         
-    logger.debug(f"Gene ID mapping: {len(mapping)} RefSeq accessions from {gbff_path.name}")
+        logger.debug(f"Gene ID mapping: {len(mapping)} RefSeq accessions from {gbff_path.name}")
+        
+    except Exception as e:
+        logger.error(f"Failed to extract gene ID mapping from {gbff_path}: {e}")
+        raise
 
     return output_tsv
 
