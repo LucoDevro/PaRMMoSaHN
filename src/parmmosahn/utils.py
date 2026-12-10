@@ -119,7 +119,7 @@ def safe_init_output_file(output_file: Path | str, force: bool = False) -> None:
     return None
 
 
-def read_file(file: str | Path, mode: str = "t"):
+def open_file(file: str | Path, mode: str = 'rt'):
     """
     Open the appropriate file handle for a genome file.
     
@@ -132,12 +132,9 @@ def read_file(file: str | Path, mode: str = "t"):
     Returns:
         handle: A file handle to open the genome file
     """
-    if '.gz' in Path(file).suffixes:
-        open_file = gzip.open(file, mode = f'r{mode}')
-    else:
-        open_file = open(file, mode = 'r')
+    handler = gzip.open if '.gz' in Path(file).suffixes else open
         
-    return open_file
+    return handler(file, mode)
         
         
 def get_default_threads() -> int:
