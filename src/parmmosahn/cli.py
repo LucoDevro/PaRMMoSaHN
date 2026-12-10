@@ -106,7 +106,7 @@ def cli(ctx, verbose, quiet):
 @click.option(
     "-o",
     "--output",
-    default="output",
+    default="pan",
     type=click.Path(),
     show_default=True,
     help="Output directory.",
@@ -231,12 +231,14 @@ def pan(genomes: Path | None,
     "-sg",
     "--strains",
     type=click.Path(exists=True),
+    required = True,
     help="Directory of strain genome files (.gbff or .faa format).",
 )
 @click.option(
     "-rf",
     "--reference",
     type=click.Path(exists=True),
+    required = True,
     help="Path to the PPanGGOLiN representatives FASTA file.",
 )
 @click.option(
@@ -244,6 +246,7 @@ def pan(genomes: Path | None,
     "--panmodel-rxns",
     'panmodel_rxns',
     type=click.Path(exists=True),
+    required = True,
     help="Path to the panmodel reaction table.",
 )
 @click.option(
@@ -251,12 +254,13 @@ def pan(genomes: Path | None,
     "--panmodel-transport",
     'panmodel_transp',
     type=click.Path(exists=True),
+    required = True,
     help="Path to the panmodel transporter table.",
 )
 @click.option(
     "-o",
     "--output",
-    default="output/03-strain_models",
+    default="projection",
     type=click.Path(),
     show_default=True,
     help="Target directory for the generated strain-specific draft models.",
@@ -325,18 +329,6 @@ def project(
 ):
     """Project strain-specific models from the panmodel by homology matches."""
     logger.info("Deriving strain models...")
-
-    missing_args = []
-    if strains is None:
-        missing_args.append("genomes")
-    if reference is None:
-        missing_args.append("fasta")
-    if panmodel_rxns is None:
-        missing_args.append("panmodel_rxns")
-    if medium is None:
-        missing_args.append("medium")
-    if missing_args:
-        raise click.UsageError("Missing required arguments: " + ", ".join(missing_args))
 
     derive_strain_models(
         genomes_dir=Path(strains),
