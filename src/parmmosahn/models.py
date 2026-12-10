@@ -48,6 +48,7 @@ def clean_fasta_file(fasta_path: Path, output_path: Path | None = None) -> Path:
 
     cleaned_lines = []
     for line in lines:
+        line = line.rstrip()
         if line.startswith(">"):
             # Keep only the pure ID (e.g. >AEP89073.1)
             line = line.split()[0]
@@ -434,7 +435,8 @@ def derive_strain_models(
 
     if not faa_files and not gbff_files:
         raise FileNotFoundError(
-            f"No Fasta or Genbank files found in {genomes_dir}. Use one of these extensions: {', '.join(FASTA_EXTENSIONS)}, {', '.join(GENBANK_EXTENSIONS)}."
+            f"No Fasta or Genbank files found in {genomes_dir}. "
+            f"Use these extensions: {', '.join(FASTA_EXTENSIONS)}, {', '.join(GENBANK_EXTENSIONS)}."
             )
 
     # 1. Prepare Genomes (Extract GBFFs and isolate FAAs)
@@ -442,22 +444,26 @@ def derive_strain_models(
     
     processed_genomes_map: dict[str, Path] = {}
     prep_failures: list[str] = []
+    gbk_pattern = re.compile('|'.join(GENBANK_EXTENSIONS))
+    fasta_pattern = re.compile('|'.join(FASTA_EXTENSIONS))
     for gbff in gbff_files:
+        gbff_stem = re.sub(gbk_pattern, '', gbff.name)
         try:
-            out_faa = proteomes_dir / f"{gbff.stem}.faa"
+            out_faa = proteomes_dir / f"{gbff_stem}.faa.gz"
             extract_proteome_from_gbff(gbff, out_faa)
             clean_fasta_file(out_faa)
             # Build Bakta protein_id → NCBI RefSeq mapping for annotation enrichment
-            mapping_tsv = proteomes_dir / f"{gbff.stem}.gene_mapping.tsv"
+            mapping_tsv = proteomes_dir / f"{gbff_stem}.gene_mapping.tsv"
             if not mapping_tsv.exists():
                 extract_gene_id_mapping(gbff, mapping_tsv)
-            processed_genomes_map[gbff.stem] = out_faa
-        except Exception as exc:  # a single bad genome must not abort prep
+            processed_genomes_map[gbff_stem] = out_faa
+        except Exception:  # a single bad genome must not abort prep
             prep_failures.append(gbff.name)
-            logger.error(f"Skipping {gbff.name}: genome preparation failed: {exc}")
+            logger.error(f"Skipping {gbff.name}: genome preparation failed")
 
     for faa in faa_files:
-        if faa.stem in processed_genomes_map:
+        faa_stem = re.sub(fasta_pattern, '', faa.name)
+        if faa_stem in processed_genomes_map:
             logger.warning(
                 f"Ignoring {faa.name} as it was already processed as a Genbank file."
             )
@@ -467,22 +473,20 @@ def derive_strain_models(
             if not out_faa.exists():
                 shutil.copy(faa, out_faa)
             clean_fasta_file(out_faa)
-            processed_genomes_map[faa.stem] = out_faa
-        except Exception as exc:  # a single bad genome must not abort prep
+            processed_genomes_map[faa_stem] = out_faa
+        except Exception:  # a single bad genome must not abort prep
             prep_failures.append(faa.name)
-            logger.error(f"Skipping {faa.name}: genome preparation failed: {exc}")
+            logger.error(f"Skipping {faa.name}: genome preparation failed")
 
     if prep_failures:
-        logger.warning(
-            f"Genome preparation failed for {len(prep_failures)} input(s): "
-            f"{', '.join(prep_failures)}"
+        logger.error(
+            f"Genome preparation failed for {len(prep_failures)} input(s)!"
         )
 
     processed_genomes = list(processed_genomes_map.values())
     if not processed_genomes:
         raise RuntimeError(
-            "No genomes could be prepared for strain projection "
-            f"({len(gbff_files) + len(faa_files)} input(s), all failed)."
+            "No genomes could be prepared for strain projection!"
         )
 
     # Step 2: Build Diamond DB
