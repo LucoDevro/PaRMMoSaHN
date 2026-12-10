@@ -264,7 +264,7 @@ def pan(genomes: Path | None,
 @click.option(
     "-m",
     "--medium",
-    type=click.Path(exists=True),
+    default = None,
     help="Medium CSV file used for gapfilling.",
 )
 @click.option(
@@ -288,11 +288,6 @@ def pan(genomes: Path | None,
     show_default=True,
     show_choices=True,
     help="Biomass type for gapseq draft model generation ('pos' or 'neg').",
-)
-@click.option(
-    "--no-gapfill",
-    is_flag = True,
-    help = "Do not gapfill the projected models",
 )
 @click.option(
     "-t",
@@ -322,7 +317,6 @@ def project(
     output,
     medium,
     threads,
-    no_gapfill,
     strain_bits,
     pan_bits,
     biomass,
@@ -350,9 +344,8 @@ def project(
         panmodel_rxn_table=Path(panmodel_rxns),
         panmodel_transp_table = Path(panmodel_transp),
         output_dir=Path(output),
-        medium_file=Path(medium),
+        medium_file=Path(medium) if medium else None,
         threads=threads,
-        gapfill = not no_gapfill,
         strain_bits=strain_bits,
         pan_bits=pan_bits,
         biomass=biomass,

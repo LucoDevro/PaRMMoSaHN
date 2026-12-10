@@ -293,7 +293,6 @@ def _process_single_strain(
     pan_bits: int,
     biomass: str,
     threads_per_strain: int,
-    gapfill: bool,
 ) -> tuple[str, bool]:
     """Process a single strain end-to-end. Returns (strain_name, skipped)."""
     strain_name = genome.stem
@@ -348,10 +347,10 @@ def _process_single_strain(
 
     # 3e. Gapfill Model (or pass through the draft model)
     draft_xml = strain_dir / f"{strain_name}-draft.xml"
-    draft_rds = strain_dir / f"{strain_name}-draft.RDS"
-    
+    draft_rds = draft_xml.with_suffix('.RDS')
     xml_file = strain_dir / f"{strain_name}.xml"
-    if gapfill:
+    
+    if medium_file:
         run_command(
             [
                 "gapseq", "fill",
@@ -395,8 +394,7 @@ def derive_strain_models(
     panmodel_rxn_table: str | Path,
     panmodel_transp_table: str | Path,
     output_dir: str | Path,
-    medium_file: str | Path,
-    gapfill: bool,
+    medium_file: str | Path | None,
     strain_bits: int = 150,
     pan_bits: int = 150,
     biomass: str = "pos",
@@ -418,7 +416,7 @@ def derive_strain_models(
     pangenome_fasta = Path(pangenome_fasta).resolve()
     panmodel_rxn_table = Path(panmodel_rxn_table).resolve()
     panmodel_transp_table = Path(panmodel_transp_table).resolve()
-    medium_file = Path(medium_file).resolve()
+    medium_file = Path(medium_file).resolve() if medium_file else None
     output_dir = Path(output_dir).resolve()
 
     # Create an isolated directory for processed proteomes
@@ -531,7 +529,6 @@ def derive_strain_models(
                 pan_bits,
                 biomass,
                 threads_per_strain,
-                gapfill,
             ): genome
             for genome in processed_genomes
         }
