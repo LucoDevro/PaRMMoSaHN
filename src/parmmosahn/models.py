@@ -3,7 +3,6 @@ import shutil
 import re
 from tqdm import tqdm
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
 from pathlib import Path
 
 import polars as pl
@@ -18,6 +17,7 @@ from parmmosahn.utils import (
     safe_init_output_dir,
     GENBANK_EXTENSIONS,
     FASTA_EXTENSIONS,
+    partial_stem,
 )
 
 logger = logging.getLogger(__name__)
@@ -294,18 +294,16 @@ def _process_single_strain(
     pan_bits: int,
     biomass: str,
     threads_per_strain: int,
-) -> tuple[str, bool]:
+) -> str:
     """Process a single strain end-to-end. Returns (strain_name, skipped)."""
-    strain_name = genome.stem
-    strain_name = re.sub(r'[:.-]', '_', strain_name)
-    if strain_name != genome.stem:
-        logger.warning(f"Strain {genome.stem} has invalid characters in its name (:.-)."
+    strain_name0 = partial_stem(genome, FASTA_EXTENSIONS)
+    strain_name = re.sub(r'[:.-]', '_', strain_name0)
+    if strain_name != strain_name0:
+        logger.warning(f"Strain {strain_name0} has invalid characters in its name (:.-)."
                        "These have been replaced by _, but verify whether your strain names are still unique.")
-    
     
     strain_dir = models_workdir / strain_name
     strain_dir.mkdir(exist_ok=True)
-    done_marker = strain_dir / ".done"
 
     log_out = strain_dir / "log.log"
     log_err = strain_dir / "log.err"
@@ -373,20 +371,14 @@ def _process_single_strain(
         logger.debug(f"Removed intermediate draft model {draft_xml.name}")
 
     # Only checkpoint once a real model is on disk. gapseq `fill` can exit 0
-    # without producing an XML on degenerate input; a premature .done would make
-    # a resumed run skip the strain forever with no model and silently shrink
-    # the cohort. Raising here lets the strain be reported as failed and retried.
+    # without producing an XML on degenerate input.
     if not xml_file.exists():
         raise ToolExecutionError(
             f"gapseq produced no model for {strain_name} "
-            f"(expected {xml_file.name}); strain not checkpointed."
+            f"(expected {xml_file.name})."
         )
 
-    done_marker.write_text(
-        datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        encoding="utf-8",
-    )
-    return strain_name, False
+    return strain_name
 
 
 def derive_strain_models(
@@ -444,10 +436,8 @@ def derive_strain_models(
     
     processed_genomes_map: dict[str, Path] = {}
     prep_failures: list[str] = []
-    gbk_pattern = re.compile('|'.join(GENBANK_EXTENSIONS))
-    fasta_pattern = re.compile('|'.join(FASTA_EXTENSIONS))
     for gbff in gbff_files:
-        gbff_stem = re.sub(gbk_pattern, '', gbff.name)
+        gbff_stem = partial_stem(gbff, GENBANK_EXTENSIONS)
         try:
             out_faa = proteomes_dir / f"{gbff_stem}.faa.gz"
             extract_proteome_from_gbff(gbff, out_faa)
@@ -462,7 +452,7 @@ def derive_strain_models(
             logger.error(f"Skipping {gbff.name}: genome preparation failed")
 
     for faa in faa_files:
-        faa_stem = re.sub(fasta_pattern, '', faa.name)
+        faa_stem = partial_stem(faa, FASTA_EXTENSIONS)
         if faa_stem in processed_genomes_map:
             logger.warning(
                 f"Ignoring {faa.name} as it was already processed as a Genbank file."
@@ -499,21 +489,14 @@ def derive_strain_models(
     total_strains = len(processed_genomes)
     # Thread budget: `parallel_strains` workers each run gapseq/DIAMOND with
     # `threads // parallel_strains` threads, so total CPU use stays ~`threads`.
-    # When unspecified, default to threads//4 workers (~4 threads each) — a
-    # balance that keeps each worker usefully parallel while bounding peak RAM
-    # (each strain peaks at ~1.5 GB).
+    # When unspecified, default to threads//4 workers (~4 threads each)
     if parallel_strains is None:
         parallel_strains = max(1, threads // 4)
     threads_per_strain = max(1, threads // parallel_strains)
 
-    if parallel_strains > 1:
-        logger.info(
-            f"Processing {total_strains} strains with {parallel_strains} parallel workers "
-            f"({threads_per_strain} threads each)"
-        )
-    else:
-        logger.info(
-            f"Processing {total_strains} strains sequentially ({threads} threads each)"
+    logger.info(
+        f"Processing {total_strains} strains with {parallel_strains} parallel worker(s) "
+        f"managing {threads_per_strain} threads each."
         )
 
     failed = 0
@@ -537,13 +520,13 @@ def derive_strain_models(
             for genome in processed_genomes
         }
         try:
-            for future in tqdm(as_completed(futures), total = len(processed_genomes), leave = False):
+            for future in tqdm(as_completed(futures.keys()), total = len(processed_genomes), leave = False):
                 try:
                     future.result()
                 except Exception as exc:
                     genome = futures[future]
                     failed += 1
-                    logger.error(f"Strain {genome.stem} failed: {exc}")
+                    logger.error(f"Strain {partial_stem(genome.name, FASTA_EXTENSIONS)} failed: {exc}")
         except KeyboardInterrupt:
             # On Ctrl-C, cancel queued (not-yet-started) strain jobs. Strains
             # already running cannot be interrupted here — their gapseq/DIAMOND

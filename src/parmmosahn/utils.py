@@ -199,6 +199,12 @@ def format_elapsed(seconds: float) -> str:
     return f"{h}h {m}m {s}s"
 
 
+def partial_stem(path: Path, disallowed_extensions: list[str]) -> str:
+    """Removes any of the disallowed extensions from a filepath, leaving any other one intact."""
+    pattern = re.compile('|'.join([f'{ext}$' for ext in disallowed_extensions]))
+    return re.sub(pattern, '', path.name)
+
+
 def run_command(
     cmd: list[str],
     stdout_file: Path | None = None,
