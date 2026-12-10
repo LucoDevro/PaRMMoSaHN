@@ -491,9 +491,9 @@ def derive_strain_models(
 
     # Step 2: Build Diamond DB
     logger.info("Building Diamond database from pangenome...")
-    db_path = output_dir / pangenome_fasta.stem
-    run_command(["diamond", "makedb", "--in", str(pangenome_fasta), "-d", str(db_path)])
-    db_file = db_path.with_suffix(".dmnd")
+    db_label = output_dir / pangenome_fasta.name.replace('.faa.gz', '')
+    run_command(["diamond", "makedb", "--in", str(pangenome_fasta), "-d", str(db_label)])
+    db_file = db_label.with_suffix(".dmnd")
 
     # Step 3: Process strains (parallel or sequential)
     total_strains = len(processed_genomes)
