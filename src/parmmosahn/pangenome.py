@@ -3,6 +3,7 @@ import shutil
 from pathlib import Path
 
 from parmmosahn.utils import (
+    open_file,
     ToolExecutionError,
     atomic_write_text,
     run_command,
@@ -10,22 +11,6 @@ from parmmosahn.utils import (
     )
 
 logger = logging.getLogger(__name__)
-
-
-def _summarize_ppanggolin_log(log_path: Path) -> None:
-    """Scan PPanGGOLiN log for notable warnings and print a brief summary."""
-    if not log_path.exists():
-        return
-    text = log_path.read_text(encoding="utf-8", errors="replace")
-    transl_except_count = text.count("transl_except")
-    if transl_except_count:
-        logger.info(
-            f"PPanGGOLiN: {transl_except_count} transl_except warnings "
-            f"(see {log_path})"
-        )
-    logger.info(f"Full PPanGGOLiN output saved to {log_path}")
-    
-    return None
 
 
 def get_genbank_files(genomes_dir: Path) -> list[Path]:
@@ -37,7 +22,7 @@ def get_genbank_files(genomes_dir: Path) -> list[Path]:
     return files
 
 
-def clean_genbank_files(genomes_dir: Path, work_dir: Path | None = None) -> list[Path]:
+def clean_genbank_files(genomes_dir: Path, cleaned_dir: Path) -> list[Path]:
     """Return the GenBank files to feed PPanGGOLiN, cleaning curly apostrophes.
 
     Non-destructive: files that need cleaning are rewritten as copies in
@@ -52,58 +37,54 @@ def clean_genbank_files(genomes_dir: Path, work_dir: Path | None = None) -> list
     gb_files = get_genbank_files(genomes_dir)
 
     if not gb_files:
-        logger.warning(f"No .gbff, .gbk, or .gb files found in {genomes_dir}.")
+        logger.error(f"No Genbank files found in {genomes_dir}.")
         return []
 
-    result: list[Path] = []
+    gb_paths: list[Path] = []
     n_cleaned = 0
+    n_originals = len(gb_files)
     for gb_path in gb_files:
         try:
-            content = gb_path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            logger.error(
-                f"Encoding error reading {gb_path}. Ensure it is a valid text file."
-            )
-            result.append(gb_path)  # still hand the original to PPanGGOLiN
-            continue
+            with open_file(gb_path) as gb_handle:
+                content = gb_handle.read()
+        except Exception as e:
+            logger.error(f"Error reading {gb_path}: {e}.")
+            raise
 
-        if "’" in content and work_dir is not None:
-            work_dir.mkdir(parents=True, exist_ok=True)
-            cleaned_path = work_dir / gb_path.name
+        if "’" in content:
+            cleaned_dir.mkdir(parents=True, exist_ok=True)
+            cleaned_path = cleaned_dir / gb_path.name
             atomic_write_text(cleaned_path, content.replace("’", ""))
-            result.append(cleaned_path)
+            gb_paths.append(cleaned_path)
             n_cleaned += 1
+            n_originals -= 1
         else:
-            result.append(gb_path)
+            gb_paths.append(gb_path)
 
     if n_cleaned:
         logger.info(
-            f"Cleaned {n_cleaned} GenBank file(s) into {work_dir} "
-            f"(originals left untouched)."
+            f"Wrote {n_cleaned} cleaned GenBank file(s) in {cleaned_dir}. "
+            f"{n_originals} originals were left untouched."
         )
         
-    return result
+    return gb_paths
 
 
 def create_annotations_list(
-    genomes_dir: Path, output_list: Path, gb_files: list[Path] | None = None
-) -> int:
-    """Generate the annotations.list file PPanGGOLiN needs, listing GenBank files.
+    paths: list[Path], output_list: Path) -> int:
+    """Generate the annotation batch file for PPanGGOLiN.
 
-    If *gb_files* is given those exact paths are listed (e.g. cleaned copies);
-    otherwise every GenBank file under *genomes_dir* is listed.
+    Turns a list of paths into a text file with every path on a separate line.
     
-    Returns the number of files included in the annotation list.
+    Returns the number of files included in the annotation batch file.
     """
     logger.info(f"Generating annotations list at {output_list}...")
-    if gb_files is None:
-        gb_files = get_genbank_files(genomes_dir)
-        
+
     with output_list.open("w", encoding="utf-8") as f:
-        for gb in gb_files:
-            f.write(f"{gb.name}\t{gb.resolve()}\n")
-            
-    return len(gb_files)
+        lines = [f"{gb.name}\t{gb.resolve()}\n" for gb in paths]
+        f.writelines(lines)
+        
+    return len(lines)
 
 
 def build_pangenome(
@@ -113,7 +94,6 @@ def build_pangenome(
     cluster_id: float = 0.80,
     cluster_cov: float = 0.60,
     threads: int = 1,
-    tmp_dir: str | Path | None = None,
     add_small: bool = False,
     occurrence: float | None = None,
     force: bool = False,
@@ -149,7 +129,7 @@ def build_pangenome(
     # copied into cleaned_genomes/ and the user's originals are left untouched).
     cleaned_dir = output_dir / "cleaned_genomes"
     gb_files = clean_genbank_files(genomes_dir, cleaned_dir)
-    no_genomes = create_annotations_list(genomes_dir, annotations_list, gb_files=gb_files)
+    no_genomes = create_annotations_list(gb_files, annotations_list)
     
     # Stop if no genomes have been found ready
     if no_genomes < 1:
@@ -187,17 +167,15 @@ def build_pangenome(
         "-c",
         str(threads),
     ]
-    if tmp_dir:
-        cluster_cmd.extend(["--tmpdir", str(tmp_dir)])
     run_command(cluster_cmd, stdout_file=ppanggolin_log)
 
     # Step 4: Calculate occurrence threshold
-    # Users can override this via occurrence_override if they want a different fraction.
+    # Users can override this if they want a different fraction.
     if occurrence is not None:
         if not 0.0 < occurrence <= 1.0:
             raise ValueError(
-                f"occurrence_override must be a fraction in (0, 1], "
-                f"got {occurrence}."
+                f"Occurrence must be a strictly positive number between 0 and 1. "
+                f"I got {occurrence}."
             )
         occurrence_threshold = round(occurrence, 5)
         logger.info(
@@ -225,15 +203,13 @@ def build_pangenome(
         partitions,
         "--soft_core",
         str(occurrence_threshold),
+        '--compress',
     ]
     run_command(fasta_cmd, stdout_file=ppanggolin_log)
 
-    # Summarize notable PPanGGOLiN warnings for the user
-    _summarize_ppanggolin_log(ppanggolin_log)
-
     # Step 6: Validate, then rename the final output file
-    extracted_fasta = output_dir / f"{partitions}_protein_families.faa"
-    final_fasta = output_dir / f"{label}.faa"
+    extracted_fasta = output_dir / f"{partitions}_protein_families.faa.gz"
+    final_fasta = output_dir / f"{label}.faa.gz"
 
     if not extracted_fasta.exists():
         raise ToolExecutionError(
@@ -244,11 +220,8 @@ def build_pangenome(
     # family): an empty FASTA would otherwise flow silently into build_pan_model
     # and fail much later with a confusing error. Counted by streaming so a large
     # "all" proteome is not read into memory.
-    n_families = 0
-    with extracted_fasta.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            if line.startswith(">"):
-                n_families += 1
+    with open_file(extracted_fasta) as fh:
+        n_families = len([line for line in fh if line.startswith(">")])
     if n_families == 0:
         raise ToolExecutionError(
             f"PPanGGOLiN produced an empty protein-family FASTA "
