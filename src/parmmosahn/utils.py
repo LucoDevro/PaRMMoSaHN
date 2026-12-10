@@ -72,31 +72,38 @@ class SpecialHelpOrder(click.Group):
 
 
 
-def atomic_write_text(path: Path, text: str, binary: bool = False) -> Path:
-    """Write *text* to *path* atomically via a temp file in the same dir.
+def atomic_write_text(path: Path, text: str | bytes) -> Path:
+    """Write *text* to *path* atomically via a temp file.
 
     A crash or interrupt mid-write would otherwise leave a truncated file that
     a resumed run could mistake for complete output. Writing to a sibling temp
     file and ``os.replace``-ing it onto the target is atomic on POSIX, so the
     final path is either the old content or the new content, never a partial.
     """
-    mode = 'b' if binary else 't'
+    if isinstance(text, str):
+        text = text.encode()
     
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    gzip = '.gz' in path.suffixes
+    
     try:
-        with os.fdopen(fd, f"w{mode}") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-    except BaseException:
+        with tempfile.NamedTemporaryFile() as temp_handle:
+            tmp = temp_handle.name
+            if gzip:
+                with gzip.GzipFile(fileobj = temp_handle) as handle:
+                    handle.write(text)
+            else:
+                temp_handle.write(text)
+            os.replace(tmp, path)
+    except Exception:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
         raise
         
     return path
-
-
+        
+        
 def safe_init_output_dir(output: Path | str, force: bool = False) -> None:
     output_path = Path(output)
     try:
