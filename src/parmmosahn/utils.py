@@ -77,7 +77,7 @@ def atomic_write_text(path: Path, text: str | bytes) -> Path:
 
     A crash or interrupt mid-write would otherwise leave a truncated file that
     a resumed run could mistake for complete output. Writing to a sibling temp
-    file and ``os.replace``-ing it onto the target is atomic on POSIX, so the
+    file and copying it onto the target is atomic on POSIX, so the
     final path is either the old content or the new content, never a partial.
     """
     if isinstance(text, str):
@@ -85,21 +85,16 @@ def atomic_write_text(path: Path, text: str | bytes) -> Path:
     
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    gzip = '.gz' in path.suffixes
+    gzipped = '.gz' in path.suffixes
     
-    try:
-        with tempfile.NamedTemporaryFile() as temp_handle:
-            tmp = temp_handle.name
-            if gzip:
-                with gzip.GzipFile(fileobj = temp_handle) as handle:
-                    handle.write(text)
-            else:
-                temp_handle.write(text)
-            os.replace(tmp, path)
-    except Exception:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(tmp)
-        raise
+    with tempfile.NamedTemporaryFile() as temp_handle:
+        tmp = temp_handle.name
+        if gzipped:
+            with gzip.GzipFile(fileobj = temp_handle, mode = 'wb') as handle:
+                handle.write(text)
+        else:
+            temp_handle.write(text)
+        shutil.copy(tmp, path)
         
     return path
         

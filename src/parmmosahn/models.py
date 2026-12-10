@@ -11,6 +11,7 @@ import polars as pl
 from parmmosahn.utils import (
     ToolExecutionError,
     atomic_write_text,
+    open_file,
     extract_gene_id_mapping,
     extract_proteome_from_gbff,
     run_command,
@@ -39,11 +40,10 @@ def clean_fasta_file(fasta_path: Path, output_path: Path | None = None) -> Path:
     dest = Path(output_path) if output_path is not None else fasta_path
     logger.debug(f"Cleaning formatting for {fasta_path.name}...")
     try:
-        lines = fasta_path.read_text(encoding="utf-8").splitlines()
-    except UnicodeDecodeError:
-        logger.error(
-            f"Encoding error reading {fasta_path}. Ensure it is a valid text file."
-        )
+        with open_file(fasta_path) as handle:
+            lines = handle.readlines()
+    except Exception as e:
+        logger.error(f"Error reading {fasta_path}: {e}")
         raise
 
     cleaned_lines = []
@@ -54,13 +54,13 @@ def clean_fasta_file(fasta_path: Path, output_path: Path | None = None) -> Path:
         else:
             line = line.rstrip("*")
 
-        if "’" in line:
-            line = line.replace("’", "")
+        line = line.replace("’", "")
 
         cleaned_lines.append(line)
 
-    atomic_write_text(dest, "\n".join(cleaned_lines) + "\n")
+    atomic_write_text(dest, "\n".join(cleaned_lines))
     logger.debug(f"Cleaned {fasta_path.name}.")
+    
     return dest
 
 
@@ -90,14 +90,10 @@ def build_pan_model(
     if not fasta_path.exists():
         raise FileNotFoundError(f"Pangenome FASTA not found at: {fasta_path}")
         
-    # 1. Prepare input: clean into a derived copy so the source representatives FASTA
-    #    is never mutated in place — a re-run or any external consumer must still
-    #    see the original headers.
-    cleaned_fasta = clean_fasta_file(
-        fasta_path, output_path=out_dir / f"{fasta_path.stem}.faa"
-    )
+    # 1. Prepare input
+    cleaned_fasta = clean_fasta_file(fasta_path)
 
-    # 3a. Find homology-supported reactions
+    # 2a. Find homology-supported reactions
     find_cmd = [
         "gapseq", "find",
         "-p", "all",
@@ -123,7 +119,7 @@ def build_pan_model(
                 stdout_file=out_dir / "gapseq_find.log",
                 stderr_file=out_dir / "gapseq_find.err")
     
-    # 3b. Find homology-supported transporters
+    # 2b. Find homology-supported transporters
     transport_cmd = [
         "gapseq", "find-transport",
         '-v', '1',
