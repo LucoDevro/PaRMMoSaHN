@@ -1,16 +1,60 @@
 import logging
 import shutil
 from pathlib import Path
-from tqdm import tqdm
+from tqdm.contrib.concurrent import thread_map
+from functools import partial
 
 import cobra as cb
 
 from parmmosahn.utils import safe_init_output_dir
 
+
 logger = logging.getLogger(__name__)
 
 
-def convert_models(model_dir: str | Path, output_dir: str | Path, force: bool) -> Path:
+def _convert_one_model(
+        xml: Path,
+        output_dir: Path,
+        ) -> bool:
+    """
+    Convert one SBML model into several formats and gather them in one 
+    centralised results folder.
+    
+    Args:
+        xml: Path to the .xml model to be converted.
+        output_dir: Destination directory for the final output.
+
+    Returns:
+        Boolean indicating a successful conversion.
+    """
+    strain_name = xml.stem
+    logger.debug(f"Processing final model: {strain_name}")
+
+    dest_xml = output_dir / xml.name
+    dest_json = output_dir / f"{strain_name}.json"
+    dest_mat = output_dir / f"{strain_name}.mat"
+
+    try:
+        # Convert from the validated SOURCE (not a freshly-made copy) so a
+        # copy fault is never misattributed to conversion.
+        model = cb.io.read_sbml_model(str(xml))
+        shutil.copy2(xml, dest_xml)
+        cb.io.save_json_model(model, str(dest_json))
+        cb.io.save_matlab_model(model, str(dest_mat))
+
+    except Exception as e:
+        logger.error(f"Failed to convert model {strain_name}: {e}")
+        # Don't leave a partial JSON/MAT pair for downstream consumers.
+        for faulty in (dest_json, dest_mat):
+            faulty.unlink(missing_ok=True)
+            
+        return False
+    
+    return True
+
+
+def convert_models(model_dir: str | Path, output_dir: str | Path, threads: int = 1,
+                   force: bool = False) -> Path:
     """
     Copies final SBML models into a centralized output directory and
     converts them into JSON and MATLAB formats for broad compatibility.
@@ -37,39 +81,24 @@ def convert_models(model_dir: str | Path, output_dir: str | Path, force: bool) -
         return output_dir
 
     logger.info(f"Gathering and converting {len(all_xml)} models...")
-
-    n = len(all_xml)
-    failed_models = []
-    for i, xml_path in tqdm(list(enumerate(all_xml, 1)), leave = False):
-        strain_name = xml_path.stem
-        logger.debug(f"[{i}/{n}] Processing final model: {strain_name}")
-
-        dest_xml = output_dir / xml_path.name
-        dest_json = output_dir / f"{strain_name}.json"
-        dest_mat = output_dir / f"{strain_name}.mat"
-
-        try:
-            # Convert from the validated SOURCE (not a freshly-made copy) so a
-            # copy fault is never misattributed to conversion. Read first, so an
-            # unreadable model leaves no stray .xml copy behind.
-            model = cb.io.read_sbml_model(str(xml_path))
-            shutil.copy2(xml_path, dest_xml)
-            cb.io.save_json_model(model, str(dest_json))
-            cb.io.save_matlab_model(model, str(dest_mat))
-
-        except Exception as e:
-            logger.error(f"Failed to convert model {strain_name}: {e}")
-            failed_models.append(strain_name)
-            # Don't leave a partial JSON/MAT pair for downstream consumers.
-            for partial in (dest_json, dest_mat):
-                partial.unlink(missing_ok=True)
-            continue
-
-    if failed_models:
+    
+    succeeded = thread_map(partial(_convert_one_model, output_dir = output_dir),
+                           all_xml,
+                           leave = False,
+                           max_workers = threads,
+                           )
+    succeeded = sum(succeeded)
+    
+    if succeeded != len(all_xml):
         logger.warning(
-            f"Conversion failed for {len(failed_models)} models: {', '.join(failed_models)}"
+            "Some models were not converted!"
         )
+        if not succeeded:
+            logger.critical(
+                "All models failed to convert!"
+                )
     else:
-        logger.info(f"All models successfully gathered and converted in {output_dir}")
-
+        logger.info(f"All models successfully converted in {output_dir}")
+        
+        
     return output_dir
