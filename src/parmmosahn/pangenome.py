@@ -232,7 +232,7 @@ def build_pangenome(
     # and fail much later with a confusing error. Counted by streaming so a large
     # "all" proteome is not read into memory.
     with open_file(extracted_fasta) as fh:
-        n_families = len((line for line in fh if line.startswith(">")))
+        n_families = len([line for line in fh if line.startswith(">")])
     if n_families == 0:
         raise ToolExecutionError(
             f"PPanGGOLiN produced an empty protein-family FASTA "
