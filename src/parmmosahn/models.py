@@ -2,6 +2,7 @@ import logging
 import shutil
 import re
 from tqdm import tqdm
+from tqdm.contrib.concurrent import thread_map
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -16,7 +17,9 @@ from parmmosahn.utils import (
     run_command,
     safe_init_output_dir,
     GENBANK_EXTENSIONS,
+    GENBANK_REGEX,
     FASTA_EXTENSIONS,
+    FASTA_REGEX,
     partial_stem,
 )
 
@@ -381,6 +384,48 @@ def _process_single_strain(
     return strain_name
 
 
+def _prepare_fasta(faa: Path, proteomes_dir: Path) -> tuple[Path, bool]:
+    """
+    Prepare a Fasta proteome file for processing.
+    
+    Cleans the protein Fasta file. Returns False in case of an error, else returns True.
+    """
+    try:
+        out_faa = proteomes_dir / faa.name
+        if not out_faa.exists():
+            shutil.copy(faa, out_faa)
+        clean_fasta_file(out_faa)
+    except Exception:  # a single bad genome must not abort prep
+        logger.error(f"Skipping {faa.name}: genome preparation failed")
+        return (out_faa, False)
+    
+    return (out_faa, True)
+
+
+def _prepare_genbank(gbff: Path, proteomes_dir: Path) -> tuple[Path, bool]:
+    """
+    Prepare a Genbank file for processing.
+    
+    Extracts a proteome Fasta file from it, which is cleaned afterwards,
+    and builds a Bakta-NCBI ID mapping TSV file.
+    Returns False in case of an error, else returns True.
+    """
+    gbff_stem = partial_stem(gbff, GENBANK_EXTENSIONS)
+    try:
+        out_faa = proteomes_dir / f"{gbff_stem}.faa.gz"
+        extract_proteome_from_gbff(gbff, out_faa)
+        clean_fasta_file(out_faa)
+        # Build Bakta protein_id → NCBI RefSeq mapping for annotation enrichment
+        mapping_tsv = proteomes_dir / f"{gbff_stem}.gene_mapping.tsv"
+        if not mapping_tsv.exists():
+            extract_gene_id_mapping(gbff, mapping_tsv)
+    except Exception:  # a single bad genome must not abort prep
+        logger.error(f"Skipping {gbff.name}: genome preparation failed")
+        return (out_faa, False)
+    
+    return (out_faa, True)
+
+
 def derive_strain_models(
     genomes_dir: str | Path,
     pangenome_fasta: str | Path,
@@ -422,71 +467,64 @@ def derive_strain_models(
         safe_init_output_dir(d, force=force)
 
     # Collect both file types
-    faa_files = [f for f in genomes_dir.iterdir() if f.suffix in FASTA_EXTENSIONS]
-    gbff_files = [f for f in genomes_dir.iterdir() if f.suffix in GENBANK_EXTENSIONS]
-
+    faa_files = [f for f in genomes_dir.iterdir() if re.findall(FASTA_REGEX, f.name)]
+    gbff_files = [f for f in genomes_dir.iterdir() if re.findall(GENBANK_REGEX, f.name)]
+    
     if not faa_files and not gbff_files:
         raise FileNotFoundError(
             f"No Fasta or Genbank files found in {genomes_dir}. "
             f"Use these extensions: {', '.join(FASTA_EXTENSIONS)}, {', '.join(GENBANK_EXTENSIONS)}."
             )
-
-    # 1. Prepare Genomes (Extract GBFFs and isolate FAAs)
+        
+    # Check for overlapping file stems, as these indicate a Genbank file that
+    # has already been processed before.
+    faa_stems = {partial_stem(f, FASTA_EXTENSIONS): f for f in faa_files}
+    gbff_stems = {partial_stem(f, GENBANK_EXTENSIONS): f for f in gbff_files}
+    overlaps = set(faa_stems.keys()).intersection(set(gbff_stems.keys()))
+    
+    if overlaps:
+        logger.warning(
+            f"Fasta and Genbank files with identical filelabels detected: {', '.join(overlaps)}. "
+            f"I assume the Fasta file was the result of an earlier processing "
+            f"of the Genbank file. I'll ignore the Genbank file."
+        )
+        gbff_stems = {k:v for k,v in gbff_stems if k not in overlaps}
+    
+    ## Step 1. Prepare Genomes (Extract GBFFs and isolate FAAs)
     logger.info("Preparing input genomes for DIAMOND mapping...")
     
-    processed_genomes_map: dict[str, Path] = {}
-    prep_failures: list[str] = []
-    for gbff in gbff_files:
-        gbff_stem = partial_stem(gbff, GENBANK_EXTENSIONS)
-        try:
-            out_faa = proteomes_dir / f"{gbff_stem}.faa.gz"
-            extract_proteome_from_gbff(gbff, out_faa)
-            clean_fasta_file(out_faa)
-            # Build Bakta protein_id → NCBI RefSeq mapping for annotation enrichment
-            mapping_tsv = proteomes_dir / f"{gbff_stem}.gene_mapping.tsv"
-            if not mapping_tsv.exists():
-                extract_gene_id_mapping(gbff, mapping_tsv)
-            processed_genomes_map[gbff_stem] = out_faa
-        except Exception:  # a single bad genome must not abort prep
-            prep_failures.append(gbff.name)
-            logger.error(f"Skipping {gbff.name}: genome preparation failed")
-
-    for faa in faa_files:
-        faa_stem = partial_stem(faa, FASTA_EXTENSIONS)
-        if faa_stem in processed_genomes_map:
-            logger.warning(
-                f"Ignoring {faa.name} as it was already processed as a Genbank file."
-            )
-            continue
-        try:
-            out_faa = proteomes_dir / faa.name
-            if not out_faa.exists():
-                shutil.copy(faa, out_faa)
-            clean_fasta_file(out_faa)
-            processed_genomes_map[faa_stem] = out_faa
-        except Exception:  # a single bad genome must not abort prep
-            prep_failures.append(faa.name)
-            logger.error(f"Skipping {faa.name}: genome preparation failed")
-
-    if prep_failures:
+    # Determine how each file should be processed
+    faa_todos = {f: _prepare_fasta for f in faa_stems.values()}
+    gbff_todos = {f: _prepare_genbank for f in gbff_stems.values()}
+    genomes_todos = faa_todos | gbff_todos
+    total_strains = len(genomes_todos)
+    
+    calls_status = thread_map(lambda call: call[1](call[0], 
+                                                   proteomes_dir = proteomes_dir
+                                                   ),
+                              genomes_todos.items(),
+                              max_workers = threads,
+                              leave = False,
+                              )
+    processed_genomes, preps_succeeded = map(list, zip(*calls_status))
+    preps_succeeded = sum(preps_succeeded)
+    
+    if preps_succeeded != total_strains:
         logger.error(
-            f"Genome preparation failed for {len(prep_failures)} input(s)!"
+            f"Genome preparation failed for {total_strains - preps_succeeded} input(s)!"
         )
-
-    processed_genomes = list(processed_genomes_map.values())
-    if not processed_genomes:
+    if not preps_succeeded:
         raise RuntimeError(
             "No genomes could be prepared for strain projection!"
         )
 
-    # Step 2: Build Diamond DB
+    ## Step 2: Build Diamond DB
     logger.info("Building Diamond database from pangenome...")
     db_label = output_dir / pangenome_fasta.name.replace('.faa.gz', '')
     run_command(["diamond", "makedb", "--in", str(pangenome_fasta), "-d", str(db_label)])
     db_file = db_label.with_suffix(".dmnd")
 
-    # Step 3: Process strains (parallel or sequential)
-    total_strains = len(processed_genomes)
+    ## Step 3: Process strains (parallel or sequential)
     # Thread budget: `parallel_strains` workers each run gapseq/DIAMOND with
     # `threads // parallel_strains` threads, so total CPU use stays ~`threads`.
     # When unspecified, default to threads//4 workers (~4 threads each)
@@ -520,7 +558,7 @@ def derive_strain_models(
             for genome in processed_genomes
         }
         try:
-            for future in tqdm(as_completed(futures.keys()), total = len(processed_genomes), leave = False):
+            for future in tqdm(as_completed(futures.keys()), total = total_strains, leave = False):
                 try:
                     future.result()
                 except Exception as exc:
@@ -537,7 +575,7 @@ def derive_strain_models(
                 f.cancel()
             raise
             
-    # Step 4: Gather all generated models into one output folder
+    ## Step 4: Gather all generated models into one output folder
     for strain_dir in models_workdir.iterdir():
         strain = strain_dir.name
         shutil.copy(
@@ -555,4 +593,5 @@ def derive_strain_models(
         logger.info(
             f"All {generated} strain models successfully generated in {models_dir}"
         )
+        
     return models_dir
