@@ -506,12 +506,19 @@ def curate(source_models, curated_models, db, force):
     ),
 )
 @click.option(
+    "-t",
+    "--threads",
+    default=get_default_threads(),
+    show_default=True,
+    help="Number of CPU threads to allocate.",
+)
+@click.option(
     '-f',
     '--force',
     is_flag=True,
     help = "Overwrite existing output"
 )
-def polish(models, output, gene_mappings, rename_to_bigg, force):
+def polish(models, output, gene_mappings, rename_to_bigg, threads, force):
     """Polish a folder of models by enriching cross-refs."""
     models_path = Path(models)
     output_path = Path(output)
@@ -528,6 +535,7 @@ def polish(models, output, gene_mappings, rename_to_bigg, force):
         output_path, 
         proteomes_dir = gene_mappings, 
         rename=rename_to_bigg, 
+        threads = threads,
         force = force
     )
     logger.info(
@@ -554,21 +562,26 @@ def polish(models, output, gene_mappings, rename_to_bigg, force):
     help="Target folder for the new output formats (JSON/MATLAB).",
 )
 @click.option(
+    "-t",
+    "--threads",
+    default=get_default_threads(),
+    show_default=True,
+    help="Number of CPU threads to allocate.",
+)
+@click.option(
     '-f',
     '--force',
     is_flag=True,
     help = "Overwrite existing output"
 )
-def convert(models, output, force):
+def convert(models, output, threads, force):
     """Convert models to JSON and MATLAB formats."""
     models_path = Path(models)
     xml_count = len(list(models_path.glob("*.xml")))
     logger.debug(f"Input:  {models_path} ({xml_count} models)")
     logger.debug(f"Output: {output}")
 
-    t_start = time.time()
-    convert_models(models, output, force)
-    logger.info(f"Done ({format_elapsed(time.time() - t_start)} total)")
+    convert_models(models, output, threads, force)
     
     return None
 
