@@ -7,7 +7,6 @@ import os
 import re
 import warnings
 from pathlib import Path
-from typing import Any, Tuple, cast
 from xlsxwriter import Workbook
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from tqdm import tqdm
@@ -25,6 +24,7 @@ from parmmosahn.utils import (
     safe_init_output_dir,
     safe_init_output_file,
     get_system_resources,
+    atomic_write_text,
     )
 
 
@@ -106,31 +106,24 @@ def _run_memote_snapshot_inprocess(
         )
 
     pytest_args = ["--tb", "no", "-q"]
-
     with open(os.devnull, "w") as devnull:
         with contextlib.redirect_stdout(devnull), contextlib.redirect_stderr(devnull):
             output = memote_api.test_model(
                 model_obj, sbml_version=sbml_ver, results=True, pytest_args=pytest_args
             )
-            code, results = cast(Tuple[int, Any], output)
+            code, results = output
 
+    # Write atomically: a kill mid-write must never leave a half-formed file
     config = ReportConfiguration.load()
-
     html_report = memote_api.snapshot_report(results, config=config, html=True)
     if html_report:
-        # Write atomically: a kill mid-write must never leave a half-formed file
-        # that downstream consumers (or our own --skip-existing logic) treat as valid.
         tmp_html = output_html.with_suffix(output_html.suffix + ".tmp")
-        with tmp_html.open("w", encoding="utf-8") as f:
-            f.write(cast(str, html_report))
-        tmp_html.replace(output_html)
+        atomic_write_text(tmp_html, html_report)
 
     json_report = memote_api.snapshot_report(results, config=config, html=False)
     if json_report:
         tmp_json = output_json.with_suffix(output_json.suffix + ".tmp")
-        with tmp_json.open("w", encoding="utf-8") as f:
-            f.write(cast(str, json_report))
-        tmp_json.replace(output_json)
+        atomic_write_text(tmp_json, json_report)
         
     return None
 
@@ -139,7 +132,6 @@ def run_memote_snapshot(
     model_path: Path,
     output_json: Path,
     output_html: Path,
-    subprocess_mode: bool = True,
     timeout: int = 900,
 ) -> bool:
     """
@@ -147,31 +139,17 @@ def run_memote_snapshot(
 
     Parameters
     ----------
-    subprocess_mode : bool
-        If True (default), run memote in a separate process so that memory
-        is fully reclaimed between models. This prevents OOM kills when
-        evaluating multiple large models sequentially.
     timeout : int
         Maximum seconds to wait for memote per model (default: 900 = 15 min).
     """
     logger.debug(f"Running memote snapshot on {model_path.name}...")
-
-    if not subprocess_mode:
-        try:
-            _run_memote_snapshot_inprocess(model_path, output_json, output_html)
-        except Exception as exc:
-            logger.error(f"Memote snapshot failed for {model_path.name}: {exc}")
-            _cleanup_partial_outputs(output_json, output_html)
-            return False
-        logger.debug(f"Memote snapshot completed for {model_path.name}.")
-        return True
 
     output_html.parent.mkdir(parents=True, exist_ok=True)
     output_json.parent.mkdir(parents=True, exist_ok=True)
 
     # A plain ``spawn`` Process, not ProcessPoolExecutor. Two deadlocks were
     # observed when the executor variant ran inside the ThreadPoolExecutor that
-    # ``parmmosahn evaluate --workers N`` uses (deadlock_capture_20260517):
+    # ``parmmosahn evaluate --workers N`` uses:
     #
     #   1. ProcessPoolExecutor defaults to the ``fork`` start method. Forking a
     #      multi-threaded process (the outer thread pool + jemalloc bg threads)
@@ -269,8 +247,8 @@ def extract_memote_problems(
     output_excel.parent.mkdir(parents=True, exist_ok=True)
 
     def read_test_results(test_key: str) -> dict:
-        rxns: set[Any] = set()
-        first_encountered: dict[Any, str] = {}
+        rxns = set()
+        first_encountered = {}
         for report_file in report_dir.glob("*.json"):
             model_name = report_file.stem
             try:
@@ -313,7 +291,7 @@ def extract_memote_problems(
             model_path = model_dir / f"{model_name}.xml"
 
         if model_path.exists():
-            return cast(Model, cb.io.read_sbml_model(str(model_path)))
+            return cb.io.read_sbml_model(str(model_path))
         return None
 
     def get_duplicates_df() -> pl.DataFrame:
@@ -328,12 +306,12 @@ def extract_memote_problems(
                 continue
             try:
                 rxn_pair_obj = [
-                    cast(Reaction, network.reactions.get_by_id(str(r)))
+                    network.reactions.get_by_id(str(r))
                     for r in rxn_pair
                 ]
 
                 # No 99999 fallback: warn and sort unparseable ids to the back.
-                rxn_ids: list[float] = []
+                rxn_ids = []
                 for r in rxn_pair_obj:
                     match = id_regex.search(r.id)
                     if match:
@@ -348,8 +326,8 @@ def extract_memote_problems(
                         )  # Sort to the back safely without faking an ID
 
                 min_idx = rxn_ids.index(min(rxn_ids))
-                r1 = cast(Reaction, rxn_pair_obj.pop(min_idx))
-                r2 = cast(Reaction, rxn_pair_obj[0])
+                r1 = rxn_pair_obj.pop(min_idx)
+                r2 = rxn_pair_obj[0]
 
                 df_rows.append(
                     {
@@ -383,7 +361,7 @@ def extract_memote_problems(
             if not network:
                 continue
             try:
-                rxn_obj = cast(Reaction, network.reactions.get_by_id(str(rxn_id)))
+                rxn_obj = network.reactions.get_by_id(str(rxn_id))
                 df_rows.append(
                     {
                         "reaction_id": rxn_obj.id,
@@ -560,7 +538,7 @@ def _apply_duplicate_decisions(
                 )
             for rxn_id in to_drop:
                 if rxn_id and rxn_id in model.reactions:
-                    rxn_to_drop = cast(Reaction, model.reactions.get_by_id(rxn_id))
+                    rxn_to_drop = model.reactions.get_by_id(rxn_id)
                     rxn_to_drop.remove_from_model(remove_orphans=True)
                     changes_made += 1
 
@@ -589,7 +567,7 @@ def _apply_formula_fixes(
         if rxn_id is None or new_formula is None or str(rxn_id) not in model.reactions:
             continue
 
-        rxn = cast(Reaction, model.reactions.get_by_id(str(rxn_id)))
+        rxn = Reaction, model.reactions.get_by_id(str(rxn_id))
         old_formula = rxn.build_reaction_string()
 
         if str(new_formula).strip() != old_formula:
@@ -628,7 +606,7 @@ def apply_curations(
         logger.debug(f"Curating model {out_file.stem}")
         
         try:
-            model = cast(Model, cb.io.read_sbml_model(str(model_path)))
+            model = cb.io.read_sbml_model(str(model_path))
         except Exception as e:
             logger.error(f"Failed to load {model_path.name} for curation: {e}")
             return None
