@@ -11,7 +11,10 @@ import polars as pl
 from pathlib import Path
 from typing import Any, Iterator, Optional
 from tqdm import tqdm
+from tqdm.contrib.concurrent import thread_map
+from functools import partial
 
+import itertools as it
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -61,7 +64,7 @@ def _load_models(models_dir: Path) -> Iterator[tuple[str, Model]]:
         yield xml.stem, model
 
 
-def _safe_optimize(model: Model, name: str, slim: bool = False) -> Optional[Solution | float]:
+def _safe_optimize(model: Model, slim: bool = False) -> Optional[Solution | float]:
     """Optimise *model*, returning the solution or ``None`` on failure.
 
     A solver error on a single pathological model must not abort a whole-cohort
@@ -69,11 +72,11 @@ def _safe_optimize(model: Model, name: str, slim: bool = False) -> Optional[Solu
     caller to record as an error row.
     """
     try:
+        model.solver.configuration.verbosity = 0 # suppress solver logs
         if not slim:
             return model.optimize()
         return model.slim_optimize()
-    except Exception as exc:
-        logger.warning(f"  {name}: FBA failed ({exc}); recording as error")
+    except Exception:
         return None
     
     
@@ -161,6 +164,7 @@ def fba_summary(
     output_path: Path,
     medium_path: Path | None = None,
     min_flux: float = 1e-8,
+    threads: int = 1,
     force: bool = False,
 ) -> Path:
     """Run FBA on every model and write a comparative TSV.
@@ -185,23 +189,27 @@ def fba_summary(
     Path to the written TSV.
     """
     safe_init_output_file(output_path, force = force)
-    
     summary_path = output_path.with_suffix('.summary')
 
-    header = "strain\tstatus\objective_value\tnum_active_exchanges"
-    flux_header = 'exchange\tflux'
+    header = "strain\tstatus\tobjective_value\tnum_active_exchanges"
     rows = [header]
-
-    for name, model in tqdm(_load_models(models_dir), 
-                            total = len(list(models_dir.glob("*.xml"))), 
-                            leave = False):
+    
+    def _do_one_fba(model: Model,
+                    name: str,
+                    output_path: Path,
+                    medium_path: Path | None = None,
+                    min_flux: float = 1e-8,
+                    force: bool = False,
+                    ) -> list[str]:
+        rows = []
+        flux_header = 'exchange\tflux'
+        
         if medium_path:
             _apply_medium_csv(model, medium_path)
 
-        sol = _safe_optimize(model, name)
+        sol = _safe_optimize(model)
         if sol is None:
             rows.append(f"{name}\terror\tNA\t0\t")
-            continue
 
         status = sol.status
         growth = (
@@ -218,12 +226,25 @@ def fba_summary(
         active.sort()
         
         rows.append(f"{name}\t{status}\t{growth}\t{len(active)}")
-        logger.debug(f"  {name}: {status}, growth={growth}")
         
         flux_path = output_path.with_suffix(f'.{name}.flux')
         flux_rows = [flux_header]
         flux_rows.extend(active)
         flux_path.write_text("\n".join(flux_rows) + "\n", encoding="utf-8")
+        
+        return rows
+    
+    named_models = _load_models(models_dir)
+    names, models = map(list, zip(*named_models))
+    rows_by_model = thread_map(partial(_do_one_fba,
+                                       output_path = output_path,
+                                       ),
+                               models,
+                               names,
+                               leave = False,
+                               max_workers = threads,
+                               )
+    rows += it.chain(*rows_by_model)
 
     summary_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     logger.info(f"FBA summary written to {summary_path}")
@@ -289,7 +310,7 @@ def auxotrophy_screen(
         med = dict(model.medium)
         all_components.update(med)
 
-        wt_growth_rate = _safe_optimize(model, name, slim = True)
+        wt_growth_rate = _safe_optimize(model, slim = True)
         baselines[name] = wt_growth_rate
         
         ko: dict[str, float] = {}
@@ -301,7 +322,7 @@ def auxotrophy_screen(
                 knocked = dict(med)
                 knocked[comp] = 0.0
                 model.medium = knocked
-                ko_growth_rate = _safe_optimize(model, name, slim = True)
+                ko_growth_rate = _safe_optimize(model, slim = True)
                 ko[comp] = ko_growth_rate
                 
         knockout_growth[name] = ko
@@ -661,7 +682,7 @@ def gene_essentiality(
         if medium_path:
             _apply_medium_csv(model, medium_path)
 
-        wt_growth = _safe_optimize(model, name, slim = True)
+        wt_growth = _safe_optimize(model, slim = True)
         if wt_growth < min_wt_growth:
             logger.warning(
                 f"{name}: wild-type growth is {wt_growth:.6f} (below the "

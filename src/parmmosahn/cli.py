@@ -621,12 +621,19 @@ def analyze():
     help = "Fluxes below this threshold will not be reported."
 )
 @click.option(
+    "-t",
+    "--threads",
+    default=get_default_threads(),
+    show_default=True,
+    help="Number of CPU threads to allocate.",
+)
+@click.option(
     '-f',
     '--force',
     is_flag=True,
     help = "Overwrite existing output"
 )
-def fba(models, output, medium, min_flux, force):
+def fba(models, output, medium, min_flux, threads, force):
     """Run FBA on each model and produce a comparative growth summary."""
 
     logger.info(f"Running FBA summary on models in {models}...")
@@ -635,6 +642,7 @@ def fba(models, output, medium, min_flux, force):
         output_path=Path(output),
         medium_path=Path(medium) if medium else None,
         min_flux = min_flux,
+        threads = threads,
         force = force,
     )
     logger.info(f"FBA summary saved to {output}")
