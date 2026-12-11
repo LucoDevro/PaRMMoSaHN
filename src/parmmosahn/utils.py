@@ -20,7 +20,9 @@ logger = logging.getLogger(__name__)
 
 
 GENBANK_EXTENSIONS = (".gbff", ".gbk", ".gb", ".gbff.gz", ".gbk.gz", ".gb.gz")
+GENBANK_REGEX = re.compile('|'.join([f"{ext}$" for ext in GENBANK_EXTENSIONS]))
 FASTA_EXTENSIONS = ('.faa', '.fasta', '.fa', ".faa.gz", ".fasta.gz", ".fa.gz")
+FASTA_REGEX = re.compile('|'.join([f"{ext}$" for ext in FASTA_EXTENSIONS]))
 
 
 class ToolExecutionError(Exception):
