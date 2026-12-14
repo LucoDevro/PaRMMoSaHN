@@ -445,6 +445,7 @@ def analyse_panreactome(
     output_path: Path,
     core_threshold: float = 0.99,
     cloud_threshold: float = 0.05,
+    threads: int = 1,
     force: bool = False,
 ) -> Path:
     """Characterize the pan-reactome across all strain models.
@@ -493,8 +494,8 @@ def analyse_panreactome(
     # --- Classify reactions ---
     core_cut = core_threshold * n_strains
     cloud_cut = cloud_threshold * n_strains
-    rxn_class: dict[str, dict[str, Any]] = {}
-    for rxn in rxn_list:
+    
+    def _assign_partition(rxn: str, core_cut: float, cloud_cut: float) -> dict:
         present_in = [s for s in strain_names if rxn in rxn_sets[s]]
         count = len(present_in)
         if count > core_cut:
@@ -503,12 +504,22 @@ def analyse_panreactome(
             category = "unique"
         else:
             category = "accessory"
-        rxn_class[rxn] = {
+        return {
             "count": count,
             "fraction": count / n_strains,
             "category": category,
         }
-
+    
+    classifications = thread_map(partial(_assign_partition,
+                                         core_cut = core_cut,
+                                         cloud_cut = cloud_cut,
+                                         ),
+                                 rxn_list,
+                                 leave = False,
+                                 max_workers = threads,
+                                 )
+    rxn_class = dict(zip(rxn_list, classifications))
+    
     # Write main classification TSV
     rows: list[str] = ["reaction\tcount\tfraction\tcategory"]
     for rxn in rxn_list:

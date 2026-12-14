@@ -792,12 +792,19 @@ def heatmap(models, output, plot_path, threads, force):
     help="Unique (cloud) if a reaction occurs in strictly fewer than this fraction of strains.",
 )
 @click.option(
+    "-t",
+    "--threads",
+    default=get_default_threads(),
+    show_default=True,
+    help="Number of CPU threads to allocate.",
+)
+@click.option(
     '-f',
     '--force',
     is_flag=True,
     help = "Overwrite existing output"
 )
-def panreactome(models, output, core_threshold, cloud_threshold, force):
+def panreactome(models, output, core_threshold, cloud_threshold, threads, force):
     """Characterize the panreactome: core/accessory/unique reactions, Jaccard similarity, accumulation curve."""
     logger.info(f"Analyzing panreactome from models in {models}...")
     analyse_panreactome(
@@ -805,6 +812,7 @@ def panreactome(models, output, core_threshold, cloud_threshold, force):
         output_path=Path(output),
         core_threshold=core_threshold,
         cloud_threshold=cloud_threshold,
+        threads = threads,
         force = force,
     )
     logger.info(f"Panreactome analysis saved alongside {output}")
