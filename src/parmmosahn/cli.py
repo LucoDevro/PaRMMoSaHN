@@ -942,12 +942,19 @@ def dead_ends(models, output, force):
     help="Minimum wildtype growth rate for a strain to be included in the analysis.",
 )
 @click.option(
+    "-t",
+    "--threads",
+    default=get_default_threads(),
+    show_default=True,
+    help="Number of CPU threads to allocate.",
+)
+@click.option(
     '-f',
     '--force',
     is_flag=True,
     help = "Overwrite existing output"
 )
-def essentiality(models, output, medium, essential_fraction, min_wt_growth, force):
+def essentiality(models, output, medium, essential_fraction, min_wt_growth, threads, force):
     """Predict essential genes via single knockout FBA."""
     logger.info(f"Running gene essentiality analysis on models in {models}...")
     gene_essentiality(
@@ -956,6 +963,7 @@ def essentiality(models, output, medium, essential_fraction, min_wt_growth, forc
         medium_path=Path(medium) if medium else None,
         essential_fraction=essential_fraction,
         min_wt_growth=min_wt_growth,
+        threads = threads,
         force = force,
     )
     logger.info(f"Gene essentiality predictions saved to {output}")

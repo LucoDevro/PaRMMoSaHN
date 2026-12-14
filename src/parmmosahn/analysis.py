@@ -695,6 +695,7 @@ def gene_essentiality(
     medium_path: Path | None = None,
     essential_fraction: float = 1e-2,
     min_wt_growth: float = 1e-3,
+    threads: int = 1,
     force: bool = False,
 ) -> Path:
     """Predict essential genes via single-gene deletion FBA.
@@ -721,12 +722,13 @@ def gene_essentiality(
     Path to the written TSV.
     """
     safe_init_output_file(output_path, force = force)
-
-    rows: list[str] = ["strain\tgene\twt_growth\tko_growth\tessential"]
-
-    for name, model in tqdm(_load_models(models_dir), 
-                            total = len(list(models_dir.glob("*.xml"))), 
-                            leave = False):
+    
+    def _do_one_gene_essentiality_analysis(model: Model,
+                                           name: str,
+                                           medium_path: Path | None = None,
+                                           min_wt_growth: int = 1e-3,
+                                           essential_fraction: int = 1e-2,
+                                           ) -> list[str]:
         if medium_path:
             _apply_medium_csv(model, medium_path)
 
@@ -736,7 +738,7 @@ def gene_essentiality(
                 f"{name}: wild-type growth is {wt_growth:.6f} (below the "
                 f"{min_wt_growth:g} viability threshold), skipping essentiality analysis"
             )
-            continue
+            return []
 
         logger.debug(
             f"  {name}: testing {len(model.genes)} genes (WT growth={wt_growth:.4f})..."
@@ -748,8 +750,9 @@ def gene_essentiality(
             logger.warning(
                 f"  {name}: single-gene deletion failed ({exc}); skipping strain"
             )
-            continue
-
+            return []
+        
+        rows = []
         for _, row in result.iterrows():
             gene_ids = row["ids"]
             ko_growth = row["growth"] if row["growth"] is not None else 0.0
@@ -759,53 +762,30 @@ def gene_essentiality(
                 f"{name}\t{gene_id}\t{wt_growth:.6f}\t{ko_growth:.6f}\t"
                 f"{'1' if essential else '0'}"
             )
+        
+        return rows
 
+    header: list[str] = ["strain\tgene\twt_growth\tko_growth\tessential"]
+    
+    named_models = _load_models(models_dir)
+    names, models = map(list, zip(*named_models))
+    
+    rows = thread_map(partial(_do_one_gene_essentiality_analysis,
+                              medium_path = medium_path,
+                              min_wt_growth = min_wt_growth,
+                              essential_fraction = essential_fraction,
+                              ),
+                      models,
+                      names,
+                      leave = False,
+                      max_workers = threads,
+                      )
+    rows = header + list(it.chain(*rows))
+    
     output_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     logger.info(f"Gene essentiality predictions written to {output_path}")
     
     return output_path
-
-
-def _plot_heatmap(
-    plot_path: Path,
-    strain_names: list[str],
-    rxn_list: list[str],
-    rxn_sets: dict[str, set[str]],
-    force: bool = False,
-) -> Path:
-    """Render a clustered heatmap from the reaction matrix."""
-    safe_init_output_file(plot_path, force = force)
-
-    # Build numpy array
-    data = np.array(
-        [[1 if rxn in rxn_sets[s] else 0 for s in strain_names] for rxn in rxn_list],
-        dtype=np.int8,
-    )
-
-    # For large matrices, use a clustermap with no individual row labels
-    fig_height = max(6, min(len(rxn_list) * 0.01, 40))
-    fig_width = max(4, len(strain_names) * 1.2)
-
-    g = sns.clustermap(
-        data,
-        xticklabels=strain_names,
-        yticklabels=False,
-        cmap="YlOrRd",
-        figsize=(fig_width, fig_height),
-        dendrogram_ratio=(0.1, 0.05),
-        cbar_kws={"label": "Present"},
-        method="ward",
-        metric="euclidean",
-    )
-    g.ax_heatmap.set_xlabel("Strain")
-    g.ax_heatmap.set_ylabel(f"Reactions (n={len(rxn_list)})")
-    g.figure.suptitle("Reaction Presence/Absence", y=1.02)
-    g.savefig(plot_path, bbox_inches="tight")
-    plt.close(g.figure)
-
-    logger.info(f"Heatmap saved to {plot_path}")
-    
-    return plot_path
 
 
 # ---------------------------------------------------------------------------
