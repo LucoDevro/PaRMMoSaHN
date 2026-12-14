@@ -338,7 +338,7 @@ def auxotrophy_screen(
 # 3. Reaction Presence/Absence Heatmap
 # ---------------------------------------------------------------------------
 
-
+# TODO: rework efficiency (I see two matrix builds)
 def reaction_heatmap(
     models_dir: Path,
     output_path: Path,

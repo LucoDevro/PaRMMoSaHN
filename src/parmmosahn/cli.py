@@ -726,8 +726,16 @@ def auxotrophy(models, output, medium, threshold, threads, force):
 @click.option(
     '-p',
     "--plot",
+    "plot_path",
     default = None,
     help="Optional clustered heatmap output path (image format deduced from extension).",
+)
+@click.option(
+    "-t",
+    "--threads",
+    default=get_default_threads(),
+    show_default=True,
+    help="Number of CPU threads to allocate.",
 )
 @click.option(
     '-f',
@@ -735,13 +743,17 @@ def auxotrophy(models, output, medium, threshold, threads, force):
     is_flag=True,
     help = "Overwrite existing output"
 )
-def heatmap(models, output, plot, force):
+def heatmap(models, output, plot_path, threads, force):
     """Build a reaction presence/absence matrix across strains."""
     logger.info(f"Building reaction heatmap from models in {models}...")
+    if plot_path:
+        plot_path = Path(plot_path)
+        
     reaction_heatmap(
         models_dir=Path(models),
         output_path=Path(output),
-        plot=plot,
+        plot=plot_path,
+        threads = threads,
         force = force,
     )
     
