@@ -240,6 +240,7 @@ def auxotrophy_screen(
     output_path: Path,
     medium_path: Path | None = None,
     threshold: float = 1e-3,
+    threads: int = 1,
     force: bool = False,
 ) -> Path:
     """Systematically knock out each medium component and check growth.
@@ -267,28 +268,18 @@ def auxotrophy_screen(
     Path to the written TSV.
     """
     safe_init_output_file(output_path, force = force)
-
-    # Stream models once. For each strain we record only floats (its baseline
-    # growth and per-component knockout growth), never the Model object, so the
-    # whole cohort is never held in memory.
-    strain_names: list[str] = []
-    baselines: dict[str, float] = {}
-    all_components: set[str] = set()
-    # knockout_growth[strain][component] = growth with that component removed.
-    knockout_growth: dict[str, dict[str, float]] = {}
-
-    for name, model in tqdm(_load_models(models_dir),
-                            total = len(list(models_dir.glob('*.xml'))),
-                            leave = False):
+    
+    def _do_one_auxotrophy_test(model: Model,
+                                name: str,
+                                medium_path: Path | None = None,
+                                ) -> dict:
         if medium_path:
             _apply_medium_csv(model, medium_path)
-        strain_names.append(name)
-
         med = dict(model.medium)
-        all_components.update(med)
 
         wt_growth_rate = _safe_optimize(model, slim = True)
-        baselines[name] = wt_growth_rate
+        if wt_growth_rate is None:
+            logger.warning(f'Solver error for WT {name}.')
         
         ko: dict[str, float] = {}
         for comp in sorted(med):
@@ -300,27 +291,43 @@ def auxotrophy_screen(
                 knocked[comp] = 0.0
                 model.medium = knocked
                 ko_growth_rate = _safe_optimize(model, slim = True)
+                if ko_growth_rate is None:
+                    logger.warning(f'Solver error for {comp}-KO of {name}.')
+                    continue
                 ko[comp] = ko_growth_rate
                 
-        knockout_growth[name] = ko
-
-    components = sorted(all_components)
-
+        return {'WT': wt_growth_rate, 'KO': ko}
+    
+    named_models = _load_models(models_dir)
+    strain_names, models = map(list, zip(*named_models))
+    growth_rates_by_model = thread_map(partial(_do_one_auxotrophy_test,
+                                               medium_path = medium_path,
+                                               ),
+                                       models,
+                                       strain_names,
+                                       leave = False,
+                                       max_workers = threads,
+                                       )
+    
+    all_components = set(it.chain(*[test['KO'] for test in growth_rates_by_model]))
+    baselines = [test['WT'] for test in growth_rates_by_model]
+    knockout_growth = [test['KO'] for test in growth_rates_by_model]
+    
     # Write TSV. A component absent from a strain's medium reports that strain's
     # baseline growth (knocking out something it never consumed changes nothing).
     rows: list[str] = []
     rows.append("component\t" + "\t".join(strain_names))
     
     # Wildtype baseline
-    rows.append("wildtype\t" + "\t".join(f"{baselines[s]:.6f}" for s in strain_names))
+    rows.append("wildtype\t" + "\t".join(f"{baselines[s]:.6f}" for s in range(len(strain_names))))
     
     # Knockout analysis results
-    for comp in components:
+    for comp in sorted(all_components):
         vals = [
-            f"{knockout_growth[s].get(comp, baselines[s]):.6f}" for s in strain_names
+            f"{knockout_growth[s].get(comp, baselines[s]):.6f}" for s in range(len(strain_names))
         ]
         rows.append(f"{comp}\t" + "\t".join(vals))
-
+        
     output_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
     logger.info(f"Auxotrophy screen written to {output_path}")
 

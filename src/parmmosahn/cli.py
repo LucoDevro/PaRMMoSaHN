@@ -680,12 +680,19 @@ def fba(models, output, medium, min_flux, threads, force):
     help="A growth rate below this threshold is flagged as auxotrophic.",
 )
 @click.option(
+    "-t",
+    "--threads",
+    default=get_default_threads(),
+    show_default=True,
+    help="Number of CPU threads to allocate.",
+)
+@click.option(
     '-f',
     '--force',
     is_flag=True,
     help = "Overwrite existing output"
 )
-def auxotrophy(models, output, medium, threshold, force):
+def auxotrophy(models, output, medium, threshold, threads, force):
     """Screen for auxotrophies by single-component medium knockouts."""
     logger.info(f"Running auxotrophy screen on models in {models}...")
     auxotrophy_screen(
@@ -693,6 +700,7 @@ def auxotrophy(models, output, medium, threshold, force):
         output_path=Path(output),
         medium_path=Path(medium) if medium else None,
         threshold=threshold,
+        threads = threads,
         force = force,
     )
     logger.info(f"Auxotrophy screen saved to {output}")
