@@ -175,7 +175,6 @@ def fba_summary(
                     output_path: Path,
                     medium_path: Path | None = None,
                     min_flux: float = 1e-8,
-                    force: bool = False,
                     ) -> list[str]:
         rows = []
         flux_header = 'exchange\tflux'
@@ -214,6 +213,8 @@ def fba_summary(
     names, models = map(list, zip(*named_models))
     rows_by_model = thread_map(partial(_do_one_fba,
                                        output_path = output_path,
+                                       medium_path = medium_path,
+                                       min_flux = min_flux,
                                        ),
                                models,
                                names,
