@@ -130,28 +130,6 @@ def _apply_medium_csv(model: Model, medium_path: Path) -> None:
     return None
 
 
-_TRUTHY = {"1", "true", "t", "yes", "y", "+"}
-_FALSY = {"0", "false", "f", "no", "n", "-"}
-
-
-def _coerce_growth(val: Any) -> bool:
-    """
-    Coerce a phenotype 'growth' cell to bool. Accepts bool, int/float (0/1),
-    or common string forms ('True'/'False', 'yes'/'no', '1'/'0').
-    """
-    if isinstance(val, bool):
-        return val
-    if isinstance(val, (int, float)):
-        return bool(int(val))
-    if isinstance(val, str):
-        v = val.strip().lower()
-        if v in _TRUTHY:
-            return True
-        if v in _FALSY:
-            return False
-    raise ValueError(f"Cannot interpret growth value: {val!r}")
-
-
 # ---------------------------------------------------------------------------
 # 1. FBA Summary
 # ---------------------------------------------------------------------------
