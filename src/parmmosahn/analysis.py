@@ -9,7 +9,7 @@ produced by the main pipeline and write plain TSV files.
 import logging
 import polars as pl
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Iterator, Optional
 from tqdm import tqdm
 from tqdm.contrib.concurrent import thread_map
 from functools import partial
@@ -124,10 +124,8 @@ def _apply_medium_csv(model: Model, medium_path: Path) -> None:
     if missing:
         logger.warning(
             f"Medium CSV: {len(missing)} component(s) missing in model "
-            f"{getattr(model, 'id', '?')} — skipped"
+            f"{getattr(model, 'id', '?')}: {', '.join(missing)} — constraint(s) not applied"
         )
-        logger.debug(
-            f'These components are {" ".join(missing)}.')
         
     return None
 
