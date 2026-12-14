@@ -10,7 +10,6 @@ import logging
 import polars as pl
 from pathlib import Path
 from typing import Iterator, Optional
-from tqdm import tqdm
 from tqdm.contrib.concurrent import thread_map
 from functools import partial
 
@@ -808,7 +807,8 @@ def _classify_dead_end(model) -> set:
 def find_dead_ends(
     models_dir: Path,
     output_path: Path,
-    force: bool = False
+    threads: int = 1,
+    force: bool = False,
 ) -> Path:
     """Report dead-end metabolites + unambiguously-blocked reactions per model.
 
@@ -822,7 +822,7 @@ def find_dead_ends(
     """
     safe_init_output_file(output_path, force = force)
     
-    rows: list[str] = [
+    header: list[str] = [
         "\t".join(
             [
                 "strain",
@@ -837,36 +837,37 @@ def find_dead_ends(
     cobra_logger = logging.getLogger("cobra")
     prev_level = cobra_logger.level
     cobra_logger.setLevel(logging.WARNING)
+    
+    def _do_one_dead_ends_analysis(model: Model, name: str) -> str:
+        dead_ends = _classify_dead_end(model)
 
+        n_total = len(model.metabolites)
+        n_dead = len(dead_ends)
+        dead_frac = (n_dead / n_total) if n_total else 0.0
+        
+        logger.debug(
+            f"  {name}: {n_dead}/{n_total} dead-end mets "
+        )
+
+        return "\t".join([name, str(n_total), str(n_dead), f"{dead_frac:.4f}"])
+    
+    named_models = _load_models(models_dir)
+    names, models = map(list, zip(*named_models))
+    
     try:
-        for name, model in tqdm(_load_models(models_dir), 
-                                total = len(list(models_dir.glob("*.xml"))), 
-                                leave = False):
-            dead_ends = _classify_dead_end(model)
-
-            n_total = len(model.metabolites)
-            n_dead = len(dead_ends)
-            dead_frac = (n_dead / n_total) if n_total else 0.0
-
-            rows.append(
-                "\t".join(
-                    [
-                        name,
-                        str(n_total),
-                        str(n_dead),
-                        f"{dead_frac:.4f}",
-                    ]
-                )
-            )
-            
-            logger.debug(
-                f"  {name}: {n_dead}/{n_total} dead-end mets "
-            )
-            
+        rows = thread_map(_do_one_dead_ends_analysis,
+                          models,
+                          names,
+                          leave = False,
+                          max_workers = threads,
+                          )
     finally:
         cobra_logger.setLevel(prev_level)
+        
+    rows = header + rows
 
-    output_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    output_path.write_text("\n".join(rows), encoding="utf-8")
     logger.info(f"Dead-ends report written to {output_path}")
     
     return output_path
+

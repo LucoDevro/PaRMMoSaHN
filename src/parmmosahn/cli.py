@@ -889,15 +889,26 @@ def jaccard(models, output, plot_path, threads, force):
     help="Output TSV file path.",
 )
 @click.option(
+    "-t",
+    "--threads",
+    default=get_default_threads(),
+    show_default=True,
+    help="Number of CPU threads to allocate.",
+)
+@click.option(
     '-f',
     '--force',
     is_flag=True,
     help = "Overwrite existing output"
 )
-def dead_ends(models, output, force):
+def dead_ends(models, output, threads, force):
     """Report dead-end metabolites and fully-blocked reactions in each model."""
     logger.info(f"Building dead-ends report from models in {models}...")
-    find_dead_ends(models_dir=Path(models), output_path=Path(output), force = force)
+    find_dead_ends(
+        models_dir=Path(models), 
+        output_path=Path(output), 
+        threads = threads,
+        force = force)
     logger.info(f"Dead-ends report saved to {output}")
     
     return None
