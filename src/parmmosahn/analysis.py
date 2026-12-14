@@ -575,6 +575,7 @@ def jaccard_similarity(
     models_dir: Path,
     output_path: Path,
     plot_path: Path | None = None,
+    threads: int = 1,
     force: bool = False,
     ) -> Path:
     """
@@ -613,15 +614,25 @@ def jaccard_similarity(
         raise FileNotFoundError(f"No usable models found in {models_dir}")
 
     # --- Jaccard similarity matrix ---
+    def _jaccard_from_pair(pair: tuple[set, set]) -> int:
+        s1, s2 = pair
+        intersection = len(rxn_sets[s1] & rxn_sets[s2])
+        union = len(rxn_sets[s1] | rxn_sets[s2])
+        jac = intersection / union if union > 0 else 0.0
+        return jac
+        
     jac_rows: list[str] = ["strain\t" + "\t".join(strain_names)]
-    for s1 in strain_names:
-        vals: list[str] = []
-        for s2 in strain_names:
-            intersection = len(rxn_sets[s1] & rxn_sets[s2])
-            union = len(rxn_sets[s1] | rxn_sets[s2])
-            jac = intersection / union if union > 0 else 0.0
-            vals.append(f"{jac:.4f}")
-        jac_rows.append(f"{s1}\t" + "\t".join(vals))
+    jacs_list = thread_map(_jaccard_from_pair,
+                           it.product(rxn_sets, rxn_sets),
+                           total = len(rxn_sets)**2,
+                           leave = False,
+                           max_workers = threads,
+                           )
+    jacs_list = list(map(str, jacs_list))
+    jac_rows = [f'{s}\t' + 
+                '\t'.join(jacs_list[i*n_strains:(i+1)*n_strains])
+                for i,s in enumerate(strain_names)
+                ]
     output_path.write_text("\n".join(jac_rows) + "\n", encoding="utf-8")
 
     logger.info(

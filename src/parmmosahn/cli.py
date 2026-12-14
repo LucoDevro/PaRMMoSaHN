@@ -838,8 +838,16 @@ def panreactome(models, output, core_threshold, cloud_threshold, threads, force)
 @click.option(
     '-p',
     "--plot",
+    "plot_path",
     default = None,
     help="Optional dendogram output path (image format deduced from extension).",
+)
+@click.option(
+    "-t",
+    "--threads",
+    default=get_default_threads(),
+    show_default=True,
+    help="Number of CPU threads to allocate.",
 )
 @click.option(
     '-f',
@@ -847,13 +855,17 @@ def panreactome(models, output, core_threshold, cloud_threshold, threads, force)
     is_flag=True,
     help = "Overwrite existing output"
 )
-def jaccard(models, output, plot, force):
+def jaccard(models, output, plot_path, threads, force):
     """Make a Jaccard similarity analysis of the models' contents."""
     logger.info(f"Doing a Jaccard similarity analysis of the models in {models}...")
+    if plot_path:
+        plot_path = Path(plot_path)
+        
     jaccard_similarity(
         models_dir = Path(models),
         output_path = Path(output),
-        plot_path = Path(plot),
+        plot_path = plot_path,
+        threads = threads,
         force = force,
     )
     logger.info(f'Jaccard similarity analysis saved to {output}.')
