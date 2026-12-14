@@ -386,6 +386,48 @@ def reaction_heatmap(
     return output_path
 
 
+def _plot_heatmap(
+    plot_path: Path,
+    strain_names: list[str],
+    rxn_list: list[str],
+    rxn_sets: dict[str, set[str]],
+    force: bool = False,
+) -> Path:
+    """Render a clustered heatmap from the reaction matrix."""
+    safe_init_output_file(plot_path, force = force)
+
+    # Build numpy array
+    data = np.array(
+        [[1 if rxn in rxn_sets[s] else 0 for s in strain_names] for rxn in rxn_list],
+        dtype=np.int8,
+    )
+
+    # For large matrices, use a clustermap with no individual row labels
+    fig_height = max(6, min(len(rxn_list) * 0.01, 40))
+    fig_width = max(4, len(strain_names) * 1.2)
+
+    g = sns.clustermap(
+        data,
+        xticklabels=strain_names,
+        yticklabels=False,
+        cmap="YlOrRd",
+        figsize=(fig_width, fig_height),
+        dendrogram_ratio=(0.1, 0.05),
+        cbar_kws={"label": "Present"},
+        method="ward",
+        metric="euclidean",
+    )
+    g.ax_heatmap.set_xlabel("Strain")
+    g.ax_heatmap.set_ylabel(f"Reactions (n={len(rxn_list)})")
+    g.figure.suptitle("Reaction Presence/Absence", y=1.02)
+    g.savefig(plot_path, bbox_inches="tight")
+    plt.close(g.figure)
+
+    logger.info(f"Heatmap saved to {plot_path}")
+    
+    return plot_path
+
+
 # ---------------------------------------------------------------------------
 # 4. Pan-reactome Characterization
 # ---------------------------------------------------------------------------
