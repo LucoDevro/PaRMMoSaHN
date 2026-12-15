@@ -437,7 +437,7 @@ def derive_strain_models(
     pan_bits: int = 150,
     biomass: str = "pos",
     threads: int = 14,
-    parallel_strains: int | None = None,
+    parallel_strains: int = 1,
     force: bool = False,
 ) -> Path:
     """
@@ -528,8 +528,6 @@ def derive_strain_models(
     # Thread budget: `parallel_strains` workers each run gapseq/DIAMOND with
     # `threads // parallel_strains` threads, so total CPU use stays ~`threads`.
     # When unspecified, default to threads//4 workers (~4 threads each)
-    if parallel_strains is None:
-        parallel_strains = max(1, threads // 4)
     threads_per_strain = max(1, threads // parallel_strains)
 
     logger.info(

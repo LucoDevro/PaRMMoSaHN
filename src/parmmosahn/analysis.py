@@ -338,7 +338,7 @@ def auxotrophy_screen(
 # ---------------------------------------------------------------------------
 
 # TODO: rework efficiency (I see two matrix builds)
-def reaction_heatmap(
+def analyse_pa(
     models_dir: Path,
     output_path: Path,
     plot: Path | None = None,

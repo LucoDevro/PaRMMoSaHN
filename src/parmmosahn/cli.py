@@ -1,5 +1,4 @@
 import logging
-import time
 import json
 import shutil
 from pathlib import Path
@@ -20,14 +19,13 @@ from parmmosahn.convert import convert_models
 from parmmosahn.analysis import (
     fba_summary, 
     auxotrophy_screen, 
-    reaction_heatmap, 
+    analyse_pa, 
     gene_essentiality, 
     analyse_panreactome, 
     jaccard_similarity,
     find_dead_ends,
     )
 from parmmosahn.utils import (
-    format_elapsed, 
     safe_init_output_dir, 
     get_default_threads, 
     SpecialHelpOrder,
@@ -85,9 +83,6 @@ def _setup_logging(verbose: bool, quiet: bool) -> None:
 def cli(ctx, verbose, quiet):
     """
     PaRMMoSaHN: Pangenome Reference-based Metabolic Modelling by Saving Homolog Networks.
-
-    All options can also be set via environment variables prefixed with PARMMOSAHN_.
-    For example: PARMMOSAHN_THREADS=32, PARMMOSAHN_BIOMASS=neg.
     """
     ctx.ensure_object(dict)
     ctx.obj["verbose"] = verbose
@@ -97,19 +92,35 @@ def cli(ctx, verbose, quiet):
 
 @cli.command(help_priority = 1)
 @click.option(
-    "-g",
-    "--genomes",
+    "-i",
+    "--input",
+    'genomes',
     required=True,
     type=click.Path(exists=True),
-    help="Directory of input genome files (Genbank format).",
+    help="Directory with input genome files (Genbank format).",
 )
 @click.option(
     "-o",
     "--output",
-    default="pan",
+    required = True,
     type=click.Path(),
-    show_default=True,
     help="Output directory.",
+)
+@click.option(
+    '-id',
+    '--identity',
+    'cluster_id',
+    default = 0.8,
+    help = "Minimum identity threshold for the gene family clustering by PPanGGOLiN",
+    show_default = True,
+)
+@click.option(
+    '-cov',
+    '--coverage',
+    'cluster_cov',
+    default = 0.6,
+    help = "Minimum coverage threshold for the gene family clustering by PPanGGOLiN",
+    show_default = True,
 )
 @click.option(
     "-l",
@@ -119,44 +130,33 @@ def cli(ctx, verbose, quiet):
     help="A descriptive label for the pangenome.",
 )
 @click.option(
+    '-occ',
+    "--occurrence",
+    default=None,
+    type=float,
+    help=(
+        "Minimum occurrence for a gene family to be passed on to panmodel construction. "
+        "[default: 2/n_genomes]"
+    ),
+)
+@click.option(
+    "--all",
+    'add_all',
+    is_flag=True,
+    help=(
+        "Pass on all gene families to panmodel construction, ignoring the occurrence threshold. "
+        "This can increase reaction coverage but may add noise."
+    ),
+)
+@click.option(
     '-b',
     '--pan-bits',
     default = 150,
     show_default=True,
-    help = "Minimum bitscore threshold for reaction identification."
+    help = "Minimum bitscore threshold for reaction identification during panmodel construction."
 )
 @click.option(
-    '-i',
-    '--identity',
-    'cluster_id',
-    default = 0.8,
-    help = "Identity threshold for the gene family clustering by PPanGGOLiN",
-    show_default = True,
-)
-@click.option(
-    '-c',
-    '--coverage',
-    'cluster_cov',
-    default = 0.6,
-    help = "Coverage threshold for the gene family clustering by PPanGGOLiN",
-    show_default = True,
-)
-@click.option(
-    "--add-small",
-    is_flag=True,
-    help="Add genes of small gene families (with occurrence below threshold) to the panmodel. This can increase reaction coverage but may add noise.",
-)
-@click.option(
-    "--occurrence",
-    default=None,
-    type=float,
-    show_default=True,
-    help=(
-        "Override the default gene family occurrence threshold (fraction 0–1). "
-        "Default is 2/n_genomes."
-    ),
-)
-@click.option(
+    '-db',
     "--gapseq-db",
     'gapseq_database',
     default = None,
@@ -184,7 +184,7 @@ def pan(genomes: Path | None,
         cluster_cov: float = 0.60,
         threads: int = 1,
         gapseq_database: str | Path | None = None,
-        add_small: bool = False,
+        add_all: bool = False,
         occurrence: float | None = None,
         force: bool = False,
         ):
@@ -206,7 +206,7 @@ def pan(genomes: Path | None,
         cluster_id = cluster_id,
         cluster_cov = cluster_cov,
         threads=threads,
-        add_small=add_small,
+        add_all=add_all,
         occurrence=occurrence,
         force = force,
     )
@@ -232,14 +232,14 @@ def pan(genomes: Path | None,
     "--strains",
     type=click.Path(exists=True),
     required = True,
-    help="Directory of strain genome files (.gbff or .faa format).",
+    help="Directory of to be projected strain genomes (Genbank or protein Fasta format).",
 )
 @click.option(
-    "-rf",
+    "-rg",
     "--reference",
     type=click.Path(exists=True),
     required = True,
-    help="Path to the PPanGGOLiN representatives FASTA file.",
+    help="Path to the pangenomic representatives protein FASTA.",
 )
 @click.option(
     "-pr",
@@ -260,32 +260,32 @@ def pan(genomes: Path | None,
 @click.option(
     "-o",
     "--output",
-    default="projection",
+    required = True,
     type=click.Path(),
-    show_default=True,
-    help="Target directory for the generated strain-specific draft models.",
+    help="Output directory.",
 )
 @click.option(
     "-m",
     "--medium",
     default = None,
-    help="Medium CSV file used for gapfilling.",
+    help="Optional medium CSV file for gapfilling the projected models.",
 )
 @click.option(
     '-sb',
     "--strain-bits",
     default=150,
     show_default=True,
-    help="Minimum bitscore threshold for DIAMOND homolog detection in the projected strains.",
+    help="Minimum bitscore threshold for homolog detection in the projected strains.",
 )
 @click.option(
     '-pb',
     "--pan-bits",
     default=150,
     show_default=True,
-    help="Minimum bitscore threshold for gapseq panmodel pathway/transport identification.",
+    help="Minimum bitscore threshold used for gapseq panmodel pathway/transport identification.",
 )
 @click.option(
+    '-bio',
     "--biomass",
     default="pos",
     type = click.Choice(['pos', 'neg']),
@@ -303,9 +303,10 @@ def pan(genomes: Path | None,
 @click.option(
     '-w',
     "--workers",
-    default=None,
+    default=max(1, get_default_threads()//4),
+    show_default=True,
     type=int,
-    help="Number of concurrent workers. Default: threads//4. Account for ~0.7 GB RAM per worker.",
+    help="Number of concurrent projection workers. Account for ~1 GB RAM per worker.",
 )
 @click.option(
     '-f',
@@ -351,7 +352,8 @@ def project(
 @cli.command(help_priority = 3)
 @click.option(
     "-i",
-    "--models",
+    "--input",
+    'models',
     required=True,
     type=click.Path(exists=True),
     help="Input directory containing SBML models (.xml) to evaluate.",
@@ -367,16 +369,14 @@ def project(
     '-e',
     "--excel",
     default = None,
-    show_default=True,
     help="Path to optional curation Excel prefilled with memote results.",
 )
 @click.option(
-    '-w',
-    "--workers",
-    default=1,
+    "-t",
+    "--threads",
+    default=get_default_threads(),
     show_default=True,
-    type=int,
-    help="Number of concurrent workers. Memote uses ~6 threads per worker internally.",
+    help="Number of CPU threads to allocate. One MEMOTE worker requires 6 threads to work at full speed.",
 )
 @click.option(
     '-f',
@@ -384,17 +384,17 @@ def project(
     is_flag=True,
     help = "Overwrite existing output"
 )
-def evaluate(models, output, excel, workers, force):
+def evaluate(models, output, excel, threads, force):
     """Run memote evaluation for a directory of models."""
     models_path = Path(models)
     output_path = Path(output)
     if excel:
         excel_path = Path(excel)
     
-    t_start = time.time()
+    workers = max(1, threads//6)
     failed = evaluate_models(models, output, workers, force)
     logger.info(
-        f"Memote reports saved to {output_path} ({format_elapsed(time.time() - t_start)} total)"
+        f"Memote reports saved to {output_path}"
     )
     
     if failed:
@@ -440,7 +440,7 @@ def init_curation(output: Path, force: bool) -> None:
     'source_models',
     required=True,
     type=click.Path(exists=True),
-    help="Path to the input draft SBML model (.xml).",
+    help="Directory with input draft SBML models (.xml).",
 )
 @click.option(
     "-o",
@@ -448,8 +448,7 @@ def init_curation(output: Path, force: bool) -> None:
     "curated_models",
     required=True,
     type=click.Path(),
-    help="Output directory for the curated model (the filename is derived from "
-    "the source model).",
+    help="Output directory for the curated models.",
 )
 @click.option(
     "-e",
@@ -476,24 +475,25 @@ def curate(source_models, curated_models, db, force):
 @cli.command(help_priority = 6)
 @click.option(
     "-i",
-    "--models",
+    "--input",
+    'models',
     required=True,
     type=click.Path(exists=True),
-    help="Directory containing SBML models (.xml) to polish.",
+    help="Input directory of SBML models (.xml) to polish.",
 )
 @click.option(
     "-o",
     "--output",
     required=True,
     type=click.Path(),
-    help="Directory for the polished models.",
+    help="Output directory for the polished models.",
 )
 @click.option(
     "-m",
     "--gene-mappings",
     "gene_mappings",
     default = None,
-    help="Optional folder holding the *.gene_mapping.tsv files for matching Bakta annotations.",
+    help="Optional folder holding *.gene_mapping.tsv files for matching Bakta annotations.",
 )
 @click.option(
     "--bigg",
@@ -529,7 +529,6 @@ def polish(models, output, gene_mappings, rename_to_bigg, threads, force):
     logger.debug(f"Input:  {models_path} ({xml_count} models)")
     logger.debug(f"Output: {output_path}")
 
-    t_start = time.time()
     polish_models(
         models_path, 
         output_path, 
@@ -539,7 +538,7 @@ def polish(models, output, gene_mappings, rename_to_bigg, threads, force):
         force = force
     )
     logger.info(
-        f"Enriched models saved to {output_path} ({format_elapsed(time.time() - t_start)} total)"
+        f"Enriched models saved to {output_path}"
     )
     
     return None
@@ -548,18 +547,18 @@ def polish(models, output, gene_mappings, rename_to_bigg, threads, force):
 @cli.command(help_priority = 7)
 @click.option(
     "-i",
-    "--models",
+    "--input",
+    'models',
     required=True,
     type=click.Path(exists=True),
-    help="Folder containing SBML models.",
+    help="Input folder of SBML models (*.xml).",
 )
 @click.option(
     "-o",
     "--output",
-    default="output/models",
+    required=True,
     type=click.Path(),
-    show_default=True,
-    help="Target folder for the new output formats (JSON/MATLAB).",
+    help="Output folder for the new model file formats (JSON & MATLAB).",
 )
 @click.option(
     "-t",
@@ -588,17 +587,18 @@ def convert(models, output, threads, force):
 
 @cli.group(help_priority = 8)
 def analyze():
-    """Optional analysis extensions: FBA summaries, auxotrophy screening, heatmaps."""
+    """Model analyses (FBA, auxotrophies, Jaccard, panreactomes etc.)."""
     pass
 
 
 @analyze.command()
 @click.option(
     "-i",
-    "--models",
+    "--input",
+    'models',
     required=True,
     type=click.Path(exists=True),
-    help="Directory containing SBML models (.xml).",
+    help="Input directory of SBML models (.xml).",
 )
 @click.option(
     "-o",
@@ -612,7 +612,7 @@ def analyze():
     "--medium",
     type=click.Path(exists=True),
     default=None,
-    help="Optional medium CSV to override model media.",
+    help="Optional medium CSV to override in-model media.",
 )
 @click.option(
     '--min-flux',
@@ -634,7 +634,7 @@ def analyze():
     help = "Overwrite existing output"
 )
 def fba(models, output, medium, min_flux, threads, force):
-    """Run FBA on each model and produce a comparative growth summary."""
+    """Run FBA on each model and produce a comparative growth rate summary."""
 
     logger.info(f"Running FBA summary on models in {models}...")
     fba_summary(
@@ -653,10 +653,11 @@ def fba(models, output, medium, min_flux, threads, force):
 @analyze.command()
 @click.option(
     "-i",
-    "--models",
+    "--input",
+    'models',
     required=True,
     type=click.Path(exists=True),
-    help="Directory containing SBML models (.xml).",
+    help="Input directory of SBML models (.xml).",
 )
 @click.option(
     "-o",
@@ -670,14 +671,14 @@ def fba(models, output, medium, min_flux, threads, force):
     "--medium",
     type=click.Path(exists=True),
     default=None,
-    help="Optional medium CSV (cols: exchange_id, flux) to override model media.",
+    help="Optional medium CSV to override in-model media.",
 )
 @click.option(
     "--auxo",
     'threshold',
     default=1e-3,
     show_default=True,
-    help="A growth rate below this threshold is flagged as auxotrophic.",
+    help="Maximum growth rate to be considered auxotrophic.",
 )
 @click.option(
     "-t",
@@ -711,10 +712,11 @@ def auxotrophy(models, output, medium, threshold, threads, force):
 @analyze.command()
 @click.option(
     "-i",
-    "--models",
+    "--input",
+    'models',
     required=True,
     type=click.Path(exists=True),
-    help="Directory containing SBML models (.xml).",
+    help="Input directory of SBML models (.xml).",
 )
 @click.option(
     "-o",
@@ -743,13 +745,13 @@ def auxotrophy(models, output, medium, threshold, threads, force):
     is_flag=True,
     help = "Overwrite existing output"
 )
-def heatmap(models, output, plot_path, threads, force):
+def pa(models, output, plot_path, threads, force):
     """Build a reaction presence/absence matrix across strains."""
-    logger.info(f"Building reaction heatmap from models in {models}...")
+    logger.info(f"Building presence/absence matrix for models in {models}...")
     if plot_path:
         plot_path = Path(plot_path)
         
-    reaction_heatmap(
+    analyse_pa(
         models_dir=Path(models),
         output_path=Path(output),
         plot=plot_path,
@@ -763,17 +765,18 @@ def heatmap(models, output, plot_path, threads, force):
 @analyze.command()
 @click.option(
     "-i",
-    "--models",
+    "--input",
+    'models',
     required=True,
     type=click.Path(exists=True),
-    help="Directory containing SBML models (.xml).",
+    help="Input directory of SBML models (.xml).",
 )
 @click.option(
     "-o",
     "--output",
     required=True,
     type=click.Path(),
-    help="Output TSV file path (additional files written alongside).",
+    help="Output TSV file path",
 )
 @click.option(
     "--core",
@@ -781,7 +784,7 @@ def heatmap(models, output, plot_path, threads, force):
     type=float,
     default=0.99,
     show_default=True,
-    help="Core if a reaction occurs in strictly more than this fraction of strains.",
+    help="Occurrence threshold above which a reaction is considered part of the core.",
 )
 @click.option(
     "--cloud",
@@ -789,7 +792,7 @@ def heatmap(models, output, plot_path, threads, force):
     type=float,
     default=0.05,
     show_default=True,
-    help="Unique (cloud) if a reaction occurs in strictly fewer than this fraction of strains.",
+    help="Occurrence threshold below which a reaction is considered part of the cloud.",
 )
 @click.option(
     "-t",
@@ -805,7 +808,7 @@ def heatmap(models, output, plot_path, threads, force):
     help = "Overwrite existing output"
 )
 def panreactome(models, output, core_threshold, cloud_threshold, threads, force):
-    """Characterize the panreactome: core/accessory/unique reactions, Jaccard similarity, accumulation curve."""
+    """Characterize the panreactome: core/accessory/unique reactions."""
     logger.info(f"Analyzing panreactome from models in {models}...")
     analyse_panreactome(
         models_dir=Path(models),
@@ -815,7 +818,7 @@ def panreactome(models, output, core_threshold, cloud_threshold, threads, force)
         threads = threads,
         force = force,
     )
-    logger.info(f"Panreactome analysis saved alongside {output}")
+    logger.info(f"Panreactome analysis saved to {output}")
     
     return None
 
@@ -823,24 +826,25 @@ def panreactome(models, output, core_threshold, cloud_threshold, threads, force)
 @analyze.command()
 @click.option(
     "-i",
-    "--models",
+    "--input",
+    'models',
     required=True,
     type=click.Path(exists=True),
-    help="Directory containing SBML models (.xml).",
+    help="Input directory of SBML models (.xml).",
 )
 @click.option(
     "-o",
     "--output",
     required=True,
     type=click.Path(),
-    help="Pairxise matrix TSV file path.",
+    help="Output TSV file path.",
 )
 @click.option(
     '-p',
     "--plot",
     "plot_path",
     default = None,
-    help="Optional dendogram output path (image format deduced from extension).",
+    help="Optional dendrogram image output path (image format deduced from extension).",
 )
 @click.option(
     "-t",
@@ -876,10 +880,11 @@ def jaccard(models, output, plot_path, threads, force):
 @analyze.command(name="dead-ends")
 @click.option(
     "-i",
-    "--models",
+    "--input",
+    'models',
     required=True,
     type=click.Path(exists=True),
-    help="Directory containing SBML models (.xml).",
+    help="Input directory of SBML models (.xml).",
 )
 @click.option(
     "-o",
@@ -917,10 +922,11 @@ def dead_ends(models, output, threads, force):
 @analyze.command()
 @click.option(
     "-i",
-    "--models",
+    "--input",
+    'models',
     required=True,
     type=click.Path(exists=True),
-    help="Directory containing SBML models (.xml).",
+    help="Input directory of SBML models (.xml).",
 )
 @click.option(
     "-o",
@@ -934,7 +940,7 @@ def dead_ends(models, output, threads, force):
     "--medium",
     type=click.Path(exists=True),
     default=None,
-    help="Optional medium CSV (cols: exchange_id, flux) to override model media.",
+    help="Optional medium CSV to override in-model media.",
 )
 @click.option(
     '-mf',
@@ -942,7 +948,7 @@ def dead_ends(models, output, threads, force):
     'essential_fraction',
     default=1e-2,
     show_default=True,
-    help="Minimum fraction of wildtype growth rate for a knockout to be considered as non-essential.",
+    help="Minimum fraction of wildtype growth rate for a knockout to be considered non-essential.",
 )
 @click.option(
     '-mwr',
@@ -950,7 +956,7 @@ def dead_ends(models, output, threads, force):
     'min_wt_growth',
     default=1e-3,
     show_default=True,
-    help="Minimum wildtype growth rate for a strain to be included in the analysis.",
+    help="Minimum wildtype growth rate for a strain to be included in the essentiality analysis.",
 )
 @click.option(
     "-t",

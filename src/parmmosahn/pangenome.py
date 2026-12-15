@@ -105,7 +105,7 @@ def build_pangenome(
     cluster_id: float = 0.80,
     cluster_cov: float = 0.60,
     threads: int = 1,
-    add_small: bool = False,
+    add_all: bool = False,
     occurrence: float | None = None,
     force: bool = False,
 ) -> Path:
@@ -120,14 +120,14 @@ def build_pangenome(
         cluster_cov: Coverage threshold for clustering.
         threads: Number of CPU threads to use.
         tmp_dir: Optional temporary directory for heavy clustering operations.
-        add_small: If True, export *all* gene families
+        add_all: If True, export *all* gene families
         occurrence: Value in (0, 1] to override the default 2/n_genomes
              gene family occurrence threshold.
         force: If True, force overwriting any existing output
 
     Returns:
         Path to the exported protein-family FASTA: only included families by
-        default, or the full pangenome proteome when ``add_small`` is set.
+        default, or the full pangenome proteome when ``add_all`` is set.
     """
     genomes_dir = Path(genomes_dir)
     output_dir = Path(output_dir)
@@ -198,7 +198,7 @@ def build_pangenome(
             f"Using autodetermined occurrence threshold: {occurrence_threshold}."
         )
 
-    partitions = "all" if add_small else "softcore"
+    partitions = "all" if add_all else "softcore"
 
     # Step 5: Export representatives FASTA
     logger.info("Extracting representative protein families...")
