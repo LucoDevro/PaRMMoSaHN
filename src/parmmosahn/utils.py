@@ -19,10 +19,7 @@ from importlib.resources import as_file, files
 logger = logging.getLogger(__name__)
 
 
-GENBANK_EXTENSIONS = (".gbff", ".gbk", ".gb", ".gbff.gz", ".gbk.gz", ".gb.gz")
-GENBANK_REGEX = re.compile('|'.join([f"{ext}$" for ext in GENBANK_EXTENSIONS]))
-FASTA_EXTENSIONS = ('.faa', '.fasta', '.fa', ".faa.gz", ".fasta.gz", ".fa.gz")
-FASTA_REGEX = re.compile('|'.join([f"{ext}$" for ext in FASTA_EXTENSIONS]))
+##########  Auxiliary classes  ##################
 
 
 class ToolExecutionError(Exception):
@@ -71,7 +68,20 @@ class SpecialHelpOrder(click.Group):
             return cmd
 
         return decorator
+    
+    
+#############  File utils  ################
 
+GENBANK_EXTENSIONS = (".gbff", ".gbk", ".gb", ".gbff.gz", ".gbk.gz", ".gb.gz")
+GENBANK_REGEX = re.compile('|'.join([f"{ext}$" for ext in GENBANK_EXTENSIONS]))
+FASTA_EXTENSIONS = ('.faa', '.fasta', '.fa', ".faa.gz", ".fasta.gz", ".fa.gz")
+FASTA_REGEX = re.compile('|'.join([f"{ext}$" for ext in FASTA_EXTENSIONS]))
+
+
+def partial_stem(path: Path, disallowed_extensions: list[str]) -> str:
+    """Removes any of the disallowed extensions from a filepath, leaving any other one intact."""
+    pattern = re.compile('|'.join([f'{ext}$' for ext in disallowed_extensions]))
+    return re.sub(pattern, '', path.name)
 
 
 def atomic_write_text(path: Path, text: str | bytes) -> Path:
@@ -146,6 +156,9 @@ def open_file(file: str | Path, mode: str = 'rt'):
     handler = gzip.open if '.gz' in Path(file).suffixes else open
         
     return handler(file, mode)
+
+
+###############  Resource management #####################
         
         
 def get_default_threads() -> int:
@@ -190,21 +203,7 @@ def get_system_resources() -> dict[str, Any]:
     return info
 
 
-def format_elapsed(seconds: float) -> str:
-    """Format elapsed seconds into a human-readable string."""
-    if seconds < 60:
-        return f"{seconds:.1f}s"
-    m, s = divmod(int(seconds), 60)
-    if m < 60:
-        return f"{m}m {s}s"
-    h, m = divmod(m, 60)
-    return f"{h}h {m}m {s}s"
-
-
-def partial_stem(path: Path, disallowed_extensions: list[str]) -> str:
-    """Removes any of the disallowed extensions from a filepath, leaving any other one intact."""
-    pattern = re.compile('|'.join([f'{ext}$' for ext in disallowed_extensions]))
-    return re.sub(pattern, '', path.name)
+##############  Process delegation  ################
 
 
 def run_command(
@@ -322,6 +321,9 @@ def run_command(
 
         except OSError as e:
             raise ToolExecutionError(f"Failed to launch {cmd[0]!r}: {e}") from e
+            
+            
+############  File parsing  ##############
 
 
 def extract_proteome_from_gbff(gbff_path: Path, output_faa_path: Path) -> Path:
@@ -410,15 +412,7 @@ def extract_gene_id_mapping(gbff_path: Path, output_tsv: Path) -> Path:
     return output_tsv
 
 
-def _extract_version(output: str) -> str:
-    """Return the first line that looks like a version string, else the first non-empty line."""
-    lines = [l.strip() for l in output.splitlines() if l.strip()]
-    # Prefer a line that contains a semver-like pattern (e.g. '2.2.6', 'v1.4.2')
-    version_pattern = re.compile(r"\bv?\d+\.\d+")
-    for line in lines:
-        if version_pattern.search(line):
-            return line
-    return lines[0] if lines else "unknown"
+############  Environment interaction  #############
 
 
 def check_bundled_data() -> dict[str, dict[str, Any]]:
@@ -477,6 +471,16 @@ def check_environment() -> dict[str, dict[str, str | bool | None]]:
         "gapseq": ["gapseq", "-v"],
         "diamond": ["diamond", "--version"],
     }
+    
+    def _extract_version(output: str) -> str:
+        """Return the first line that looks like a version string, else the first non-empty line."""
+        lines = [l.strip() for l in output.splitlines() if l.strip()]
+        # Prefer a line that contains a semver-like pattern (e.g. '2.2.6', 'v1.4.2')
+        version_pattern = re.compile(r"\bv?\d+\.\d+")
+        for line in lines:
+            if version_pattern.search(line):
+                return line
+        return lines[0] if lines else "unknown"
 
     results: dict[str, dict[str, str | bool | None]] = {}
 
@@ -499,3 +503,4 @@ def check_environment() -> dict[str, dict[str, str | bool | None]]:
         results[name] = {"found": True, "version": version, "path": path}
 
     return results
+
