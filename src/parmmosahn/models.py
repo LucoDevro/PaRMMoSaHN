@@ -56,7 +56,7 @@ def clean_fasta_file(fasta_path: Path, output_path: Path | None = None) -> Path:
             # Keep only the pure ID (e.g. >AEP89073.1)
             line = line.split()[0]
         else:
-            line = line.rstrip("*")
+            line = line.rstrip("*") # Remove stop codon asterisks
 
         line = line.replace("’", "")
 
@@ -117,7 +117,7 @@ def build_pan_model(
     find_cmd.append(str(cleaned_fasta))
 
     logger.info(
-        "Running gapseq find. This may take a while..."
+        "Finding reactions. This may take a while..."
     )
     run_command(find_cmd,
                 stdout_file=out_dir / "gapseq_find.log",
@@ -135,7 +135,7 @@ def build_pan_model(
         str(cleaned_fasta),
     ]
     logger.info(
-        "Running gapseq find-transport. This may take a while..."
+        "Finding transporters. This may also take a while..."
     )
     run_command(
         transport_cmd,
@@ -304,6 +304,8 @@ def _process_single_strain(
     if strain_name != strain_name0:
         logger.warning(f"Strain {strain_name0} has invalid characters in its name (:.-)."
                        "These have been replaced by _, but verify whether your strain names are still unique.")
+        
+    logger.debug(f'Projecting model for {strain_name0}')
     
     strain_dir = models_workdir / strain_name
     strain_dir.mkdir(exist_ok=True)
@@ -373,7 +375,7 @@ def _process_single_strain(
         draft_xml.unlink()
         logger.debug(f"Removed intermediate draft model {draft_xml.name}")
 
-    # Only checkpoint once a real model is on disk. gapseq `fill` can exit 0
+    # Check whether the model is on disk. gapseq `fill` can exit cleanly
     # without producing an XML on degenerate input.
     if not xml_file.exists():
         raise ToolExecutionError(
@@ -465,8 +467,12 @@ def derive_strain_models(
     
     for d in [matches_dir, models_workdir, proteomes_dir, models_dir]:
         safe_init_output_dir(d, force=force)
+        
+    ## Step 1. Prepare Genomes (Extract GBFFs and isolate FAAs)
+    logger.info("Preparing input genomes for homology search")
 
     # Collect both file types
+    logger.debug('Checking for identical filelabels')
     faa_files = [f for f in genomes_dir.iterdir() if re.findall(FASTA_REGEX, f.name)]
     gbff_files = [f for f in genomes_dir.iterdir() if re.findall(GENBANK_REGEX, f.name)]
     
@@ -490,15 +496,13 @@ def derive_strain_models(
         )
         gbff_stems = {k:v for k,v in gbff_stems if k not in overlaps}
     
-    ## Step 1. Prepare Genomes (Extract GBFFs and isolate FAAs)
-    logger.info("Preparing input genomes for DIAMOND mapping...")
-    
     # Determine how each file should be processed
     faa_todos = {f: _prepare_fasta for f in faa_stems.values()}
     gbff_todos = {f: _prepare_genbank for f in gbff_stems.values()}
     genomes_todos = faa_todos | gbff_todos
     total_strains = len(genomes_todos)
     
+    logger.debug('Staging input genomes')
     calls_status = thread_map(lambda call: call[1](call[0], 
                                                    proteomes_dir = proteomes_dir
                                                    ),
@@ -519,9 +523,13 @@ def derive_strain_models(
         )
 
     ## Step 2: Build Diamond DB
-    logger.info("Building Diamond database from pangenome...")
+    logger.info("Building DIAMOND database from pangenome representatives")
     db_label = output_dir / pangenome_fasta.name.replace('.faa.gz', '')
-    run_command(["diamond", "makedb", "--in", str(pangenome_fasta), "-d", str(db_label)])
+    run_command([
+        "diamond", "makedb", 
+        "--in", str(pangenome_fasta), 
+        "-d", str(db_label)
+        ])
     db_file = db_label.with_suffix(".dmnd")
 
     ## Step 3: Process strains (parallel or sequential)
@@ -529,8 +537,9 @@ def derive_strain_models(
     # `threads // parallel_strains` threads, so total CPU use stays ~`threads`.
     # When unspecified, default to threads//4 workers (~4 threads each)
     threads_per_strain = max(1, threads // parallel_strains)
-
-    logger.info(
+    
+    logger.info('Projecting new models')
+    logger.debug(
         f"Processing {total_strains} strains with {parallel_strains} parallel worker(s) "
         f"managing {threads_per_strain} threads each."
         )
@@ -574,6 +583,7 @@ def derive_strain_models(
             raise
             
     ## Step 4: Gather all generated models into one output folder
+    logger.info('Gathering the new models')
     for strain_dir in models_workdir.iterdir():
         strain = strain_dir.name
         shutil.copy(

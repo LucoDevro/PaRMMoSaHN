@@ -547,7 +547,7 @@ def _polish_one_model(
         
     except Exception as exc:  # one bad model must not abort the batch
         totals['failed'] = True
-        logger.error(f"Annotation enrichment failed for {xml.name}: {exc}")
+        logger.error(f"Polishing failed for {xml.name}: {exc}")
         return totals
 
     totals["genes_ncbiprotein"] += gene_count
@@ -606,8 +606,6 @@ def polish_models(
         logger.warning(f"No XML models found in {models_dir} — skipping annotation.")
         return output_dir
 
-    logger.info(f"Enriching annotations for {len(xml_files)} model(s)...")
-
     # Load mappings once for all models
     seed_rhea = _load_tsv_mapping("seed_to_rhea.tsv")
     mnxr_rhea = _load_tsv_mapping("mnxr_to_rhea.tsv")
@@ -636,15 +634,15 @@ def polish_models(
     n_failed = totals['failed']
     if n_failed:
         logger.warning(
-            f"Annotation enrichment failed for {n_failed} models."
+            f"Polishing failed for {n_failed} models."
         )
         if n_failed == len(xml_files):
             logger.critical(
-                "Annotation enrichment failed for all models!"
+                "Polishing failed for all models!"
                 )
             
-    logger.info(
-        f"Annotation enrichment complete: "
+    logger.debug(
+        f"Polishing complete: "
         f"+{totals['genes_ncbiprotein']} ncbiprotein genes, "
         f"+{totals['reactions_brenda']} brenda, "
         f"+{totals['reactions_rhea']} rhea, "

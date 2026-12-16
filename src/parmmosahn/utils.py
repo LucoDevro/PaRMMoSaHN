@@ -332,7 +332,7 @@ def extract_proteome_from_gbff(gbff_path: Path, output_faa_path: Path) -> Path:
     """
     if output_faa_path.exists():
         logger.warning(
-            f"Proteome already exists at {output_faa_path}. Skipping extraction."
+            f"Proteome Fasta already exists at {output_faa_path}. Skipping extraction."
         )
         return output_faa_path
 
@@ -361,10 +361,10 @@ def extract_proteome_from_gbff(gbff_path: Path, output_faa_path: Path) -> Path:
         
         atomic_write_text(output_faa_path, '\n'.join(lines))
         
-        logger.debug(f"Successfully extracted {len(lines)} proteins to {output_faa_path}")
+        logger.debug(f"Successfully extracted {len(lines)} proteins in {output_faa_path}")
     
     except Exception as e:
-        logger.error(f"Failed to extract proteome from {gbff_path}: {e}")
+        logger.error(f"Failed to extract proteome Fasta from {gbff_path}: {e}")
         raise
 
     return output_faa_path

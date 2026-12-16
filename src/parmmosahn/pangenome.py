@@ -12,6 +12,7 @@ from parmmosahn.utils import (
     GENBANK_EXTENSIONS
     )
 
+
 logger = logging.getLogger(__name__)
 
 
@@ -53,7 +54,7 @@ def clean_genbank_files(genomes_dir: Path, cleaned_dir: Path, threads: int) -> l
             
         return result_path, cleaned
     
-    logger.info(
+    logger.debug(
         f"Checking for problematic characters in GenBank files in {genomes_dir}..."
     )
     gb_files = get_genbank_files(genomes_dir)
@@ -73,7 +74,7 @@ def clean_genbank_files(genomes_dir: Path, cleaned_dir: Path, threads: int) -> l
     n_cleaned = sum(cleaned)
     n_originals = len(gb_files) - n_cleaned
     if n_cleaned:
-        logger.info(
+        logger.debug(
             f"Wrote {n_cleaned} cleaned GenBank file(s) in {cleaned_dir}. "
             f"{n_originals} originals were left untouched."
         )
@@ -89,7 +90,7 @@ def create_annotations_list(
     
     Returns the number of files included in the annotation batch file.
     """
-    logger.info(f"Generating annotations list at {output_list}...")
+    logger.debug(f"Generating annotations list at {output_list}...")
 
     with output_list.open("w", encoding="utf-8") as f:
         lines = [f"{gb.name}\t{gb.resolve()}\n" for gb in paths]
@@ -138,45 +139,37 @@ def build_pangenome(
 
     # Step 1: Pre-process inputs (non-destructive: any file needing cleaning is
     # copied into cleaned_genomes/ and the user's originals are left untouched).
+    logger.info('Preprocessing genome files')
     cleaned_dir = output_dir / "cleaned_genomes"
     gb_files = clean_genbank_files(genomes_dir, cleaned_dir, threads)
-    no_genomes = create_annotations_list(gb_files, annotations_list)
+    nb_genomes = create_annotations_list(gb_files, annotations_list)
     
     # Stop if no genomes have been found ready
-    if no_genomes < 1:
+    if nb_genomes < 1:
         raise ToolExecutionError(
             "No valid genomes were staged for the pangenome construction."
         )
 
     # Step 2: Annotate (Build DB)
-    logger.info("Running PPanGGOLiN annotate...")
+    logger.info('Setting up annotated genome database')
     annotate_cmd = [
-        "ppanggolin",
-        "annotate",
+        "ppanggolin", "annotate",
         "-f",
-        "--anno",
-        str(annotations_list),
-        "-o",
-        str(output_dir),
-        "-c",
-        str(threads),
+        "--anno", str(annotations_list),
+        "-o", str(output_dir),
+        "-c", str(threads),
     ]
     run_command(annotate_cmd, stdout_file=ppanggolin_log)
 
     # Step 3: Cluster
-    logger.info("Running PPanGGOLiN cluster...")
+    logger.info("Clustering gene families")
     cluster_cmd = [
-        "ppanggolin",
-        "cluster",
+        "ppanggolin", "cluster",
         "-f",
-        "-p",
-        str(h5_db),
-        "--identity",
-        str(cluster_id),
-        "--coverage",
-        str(cluster_cov),
-        "-c",
-        str(threads),
+        "-p", str(h5_db),
+        "--identity", str(cluster_id),
+        "--coverage", str(cluster_cov),
+        "-c", str(threads),
     ]
     run_command(cluster_cmd, stdout_file=ppanggolin_log)
 
@@ -190,30 +183,25 @@ def build_pangenome(
             )
         occurrence_threshold = round(occurrence, 5)
         logger.info(
-            f"Using user-provided occurrence threshold: {occurrence_threshold}."
+            f"Setting user-provided occurrence threshold: {occurrence_threshold}."
         )
     else:
-        occurrence_threshold = round(2 / no_genomes, 5)
+        occurrence_threshold = round(2 / nb_genomes, 5)
         logger.info(
-            f"Using autodetermined occurrence threshold: {occurrence_threshold}."
+            f"Setting autodetermined occurrence threshold: {occurrence_threshold}."
         )
 
     partitions = "all" if add_all else "softcore"
 
     # Step 5: Export representatives FASTA
-    logger.info("Extracting representative protein families...")
+    logger.info("Extracting protein family representatives")
     fasta_cmd = [
-        "ppanggolin",
-        "fasta",
+        "ppanggolin", "fasta",
         "-f",
-        "-p",
-        str(h5_db),
-        "-o",
-        str(output_dir),
-        "--prot_families",
-        partitions,
-        "--soft_core",
-        str(occurrence_threshold),
+        "-p", str(h5_db),
+        "-o", str(output_dir),
+        "--prot_families", partitions,
+        "--soft_core", str(occurrence_threshold),
         '--compress',
     ]
     run_command(fasta_cmd, stdout_file=ppanggolin_log)

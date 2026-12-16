@@ -94,9 +94,6 @@ def _run_memote_snapshot_inprocess(
 
     model_obj, sbml_ver, notifications = memote_api.validate_model(str(model_path))
     if model_obj is None:
-        logger.error(
-            f"Failed to load model {model_path.name} for memote due to SBML errors."
-        )
         # Raise rather than return: in the spawned child this yields a non-zero
         # exit code, and in the in-process path it is caught by the caller. Both
         # then record the model as FAILED instead of silently counting it as a
@@ -142,7 +139,7 @@ def run_memote_snapshot(
     timeout : int
         Maximum seconds to wait for memote per model (default: 900 = 15 min).
     """
-    logger.debug(f"Running memote snapshot on {model_path.name}...")
+    logger.debug(f"Making a MEMOTE snapshot for {model_path.name}...")
 
     output_html.parent.mkdir(parents=True, exist_ok=True)
     output_json.parent.mkdir(parents=True, exist_ok=True)
@@ -175,8 +172,7 @@ def run_memote_snapshot(
 
     if proc.is_alive():
         logger.error(
-            f"Memote exceeded {timeout}s for {model_path.name}; killing and "
-            "skipping (run continues, --skip-existing will retry)."
+            f"Memote exceeded {timeout}s for {model_path.name}. Skipping."
         )
         proc.terminate()
         proc.join(30)
@@ -189,7 +185,7 @@ def run_memote_snapshot(
     if proc.exitcode != 0:
         logger.error(
             f"Memote subprocess for {model_path.name} exited with "
-            f"{proc.exitcode}; skipping."
+            f"{proc.exitcode}. Skipping."
         )
         _cleanup_partial_outputs(output_json, output_html)
         return False
@@ -203,8 +199,7 @@ def _cleanup_partial_outputs(output_json: Path, output_html: Path) -> None:
 
     ``_run_memote_snapshot_inprocess`` writes atomically (``.tmp`` then
     ``replace``), so a kill never produces a corrupt final file; it can only
-    leave an orphan ``.tmp``. Removing it keeps the output dir clean so
-    ``--skip-existing`` sees the model as not-yet-done and retries it.
+    leave an orphan ``.tmp``. Removing it keeps the output dir clean.
     """
     for path in (output_json, output_html):
         tmp = path.with_suffix(path.suffix + ".tmp")
@@ -243,7 +238,7 @@ def extract_memote_problems(
     Parses memote JSON reports to find imbalances and duplicates.
     Writes a PaRMMoSaHN curation DB format with the identified problems.
     """
-    logger.info("Extracting problem balances and duplicates from memote reports...")
+    logger.debug("Extracting problem balances and duplicates from memote reports...")
     output_excel.parent.mkdir(parents=True, exist_ok=True)
 
     def read_test_results(test_key: str) -> dict:
@@ -270,8 +265,8 @@ def extract_memote_problems(
                 # template — a systematic issue (e.g. a memote schema change)
                 # must be visible in the log.
                 logger.warning(
-                    f"Could not parse memote report {report_file.name} "
-                    f"for {test_key}: {exc}"
+                    f"Could not parse {test_key} from memote report {report_file.name} "
+                    f": {exc}"
                 )
         return first_encountered
 
@@ -377,7 +372,7 @@ def extract_memote_problems(
         return pl.DataFrame(df_rows)
 
     # Write DataFrames to Excel
-    logger.info(f"Writing curation template to {output_excel.name}...")
+    logger.debug(f"Writing curation template to {output_excel.name}...")
 
     df_dupl = get_duplicates_df()
     if df_dupl.is_empty():
@@ -430,8 +425,6 @@ def evaluate_models(models, output, workers, force) -> int:
         return
 
     n = len(all_xml)
-    logger.info(f"Input:  {models_path} ({n} models)")
-    logger.info(f"Output: {output_path}")
     if n == 0:
         logger.error("Nothing to do.")
         return
@@ -453,7 +446,7 @@ def evaluate_models(models, output, workers, force) -> int:
                 f"if memote crashes with BrokenProcessPool."
             )
 
-    logger.info(f"Evaluating {n} model(s) with memote (workers={workers})...")
+    logger.debug(f"Evaluating {n} model(s) with memote (workers={workers})...")
 
     failed = 0
     # Threads orchestrate; each task delegates to run_memote_snapshot which
@@ -633,6 +626,4 @@ def apply_curations(
         os.replace(tmp_out, out_file)
         logger.debug(f"Applied {changes_made} curations to {model_path.name}")
         
-    logger.info(f"Curated {len(models)} models.")
-    
     return output_dir

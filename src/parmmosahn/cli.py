@@ -189,16 +189,12 @@ def pan(genomes: Path | None,
         force: bool = False,
         ):
     """Construct the pangenome and build the panmodel."""
-    if genomes is None or label is None:
-        raise click.UsageError(
-            "Missing required arguments: genomes and label must be provided"
-        )
     output_path = Path(output)
     
     safe_init_output_dir(output_path, force = force)
-    logger.info(f"Building pangenome and panmodel '{label}'...")
     
     # --- STEP 1: Pangenome ---
+    logger.info('Going to construct the pangenome')
     included_fasta = build_pangenome(
         genomes,
         output_path,
@@ -211,17 +207,18 @@ def pan(genomes: Path | None,
         force = force,
     )
     
-    # --- STEP 2: Pan-model ---
+    # --- STEP 2: Panmodel ---
+    logger.info('Going to build the panmodel')
     build_pan_model(
         included_fasta,
-        output_path, 
+        output_path,
         blast_sens = pan_bits,
         threads=threads,
         gapseq_database = gapseq_database,
         force = force,
     )
     
-    logger.info(f"Pan tasks complete! Panmodel saved to {output_path}")
+    logger.info("Pan tasks complete!")
     
     return None
 
@@ -329,7 +326,7 @@ def project(
     force
 ):
     """Project strain-specific models from the panmodel by homology matches."""
-    logger.info("Deriving strain models...")
+    logger.info("Going to project strain models")
 
     derive_strain_models(
         genomes_dir=Path(strains),
@@ -345,6 +342,8 @@ def project(
         parallel_strains=workers,
         force = force,
     )
+    
+    logger.info('Projecting complete!')
     
     return None
     
@@ -391,8 +390,10 @@ def evaluate(models, output, excel, threads, force):
     if excel:
         excel_path = Path(excel)
     
+    logger.info(f'Going to evaluate {len(list(models_path.glob("*.xml")))} models')
+    
     workers = max(1, threads//6)
-    failed = evaluate_models(models, output, workers, force)
+    failed = evaluate_models(models_path, output_path, workers, force)
     logger.info(
         f"Memote reports saved to {output_path}"
     )
@@ -401,8 +402,11 @@ def evaluate(models, output, excel, threads, force):
         logger.warning(f"{failed} model(s) failed memote evaluation.")
 
     if excel:
+        logger.info('Going to fill Excel curation spreadsheet')
         extract_memote_problems(output_path, models_path, excel_path)
         logger.info(f"Curation template saved to {excel}")
+        
+    logger.info('Evaluation complete!')
         
     return None
     
@@ -466,8 +470,10 @@ def init_curation(output: Path, force: bool) -> None:
 )
 def curate(source_models, curated_models, db, force):
     """Curate a directory of models using an existing curation spreadsheet."""
+    logger.info('Starting model curation')
     out = Path(curated_models)
     apply_curations(Path(source_models), Path(db), out, force = force)
+    logger.info(f'Curation completed! Results saved at {out}')
     
     return None
 
@@ -524,11 +530,10 @@ def polish(models, output, gene_mappings, rename_to_bigg, threads, force):
     output_path = Path(output)
     if gene_mappings:
         gene_mappings = Path(gene_mappings)
-
+        
     xml_count = len(list(models_path.glob("*.xml")))
-    logger.debug(f"Input:  {models_path} ({xml_count} models)")
-    logger.debug(f"Output: {output_path}")
 
+    logger.info(f'Going to polish {xml_count} model(s)')
     polish_models(
         models_path, 
         output_path, 
@@ -538,7 +543,7 @@ def polish(models, output, gene_mappings, rename_to_bigg, threads, force):
         force = force
     )
     logger.info(
-        f"Enriched models saved to {output_path}"
+        f"Polishing completed! Polished models saved at {output_path}"
     )
     
     return None
@@ -577,10 +582,10 @@ def convert(models, output, threads, force):
     """Convert models to JSON and MATLAB formats."""
     models_path = Path(models)
     xml_count = len(list(models_path.glob("*.xml")))
-    logger.debug(f"Input:  {models_path} ({xml_count} models)")
-    logger.debug(f"Output: {output}")
-
+    
+    logger.info(f'Going to convert {xml_count} models')
     convert_models(models, output, threads, force)
+    logger.info(f'Conversion completed! Results saved at {output}')
     
     return None
 
