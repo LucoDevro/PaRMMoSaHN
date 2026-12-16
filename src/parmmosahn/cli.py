@@ -755,7 +755,6 @@ def pa(models, output, plot_path, threads, force):
         models_dir=Path(models),
         output_path=Path(output),
         plot=plot_path,
-        threads = threads,
         force = force,
     )
     

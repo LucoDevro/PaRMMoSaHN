@@ -18,7 +18,6 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import seaborn as sns
-import numpy as np
 from scipy.cluster.hierarchy import dendrogram, linkage
 from scipy.spatial.distance import squareform
 
@@ -204,7 +203,7 @@ def fba_summary(
         flux_path = output_path.with_suffix(f'.{name}.flux')
         flux_rows = [flux_header]
         flux_rows.extend(active)
-        flux_path.write_text("\n".join(flux_rows) + "\n", encoding="utf-8")
+        flux_path.write_text("\n".join(flux_rows), encoding="utf-8")
         
         return rows
     
@@ -222,7 +221,7 @@ def fba_summary(
                                )
     rows += it.chain(*rows_by_model)
 
-    summary_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    summary_path.write_text("\n".join(rows), encoding="utf-8")
     logger.info(f"FBA summary written to {summary_path}")
     logger.info('Separate files with flux distributions can be found alongside it.')
     
@@ -327,7 +326,7 @@ def auxotrophy_screen(
         ]
         rows.append(f"{comp}\t" + "\t".join(vals))
         
-    output_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    output_path.write_text("\n".join(rows), encoding="utf-8")
     logger.info(f"Auxotrophy screen written to {output_path}")
 
     return output_path
@@ -379,53 +378,56 @@ def analyse_pa(
     rows: list[str] = []
     rows.append("reaction\t" + "\t".join(strain_names))
     for rxn in rxn_list:
-        vals = ["1" if rxn in rxn_sets[s] else "0" for s in strain_names]
+        vals = [str(int(rxn in rxn_sets[s])) for s in strain_names]
         rows.append(f"{rxn}\t" + "\t".join(vals))
 
-    output_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    output_path.write_text("\n".join(rows), encoding="utf-8")
     logger.info(
         f"Presence/absence matrix ({len(rxn_list)} reactions x {len(strain_names)} strains) written to {output_path}"
     )
 
     if plot:
-        _plot_heatmap(Path(plot), strain_names, rxn_list, rxn_sets, force = force)
+        _plot_heatmap(Path(plot), output_path, force = force)
 
     return output_path
 
 
 def _plot_heatmap(
     plot_path: Path,
-    strain_names: list[str],
-    rxn_list: list[str],
-    rxn_sets: dict[str, set[str]],
+    pa_tsv: Path,
     force: bool = False,
 ) -> Path:
     """Render a clustered heatmap from the reaction matrix."""
     safe_init_output_file(plot_path, force = force)
 
-    # Build numpy array
-    data = np.array(
-        [[1 if rxn in rxn_sets[s] else 0 for s in strain_names] for rxn in rxn_list],
-        dtype=np.int8,
-    )
+    # Read P/A matrix from disk
+    cont = pa_tsv.read_text(encoding = 'utf-8').strip().splitlines()
+    cont_split = list(map(lambda x: x.split('\t'), cont))
+    
+    strain_names = cont_split[0][1:] # row 0 is the header containing the strain names
+    reaction_names = [line[0] for line in cont_split[1:]] # column 0 contains the reaction names
+    pa_lines = [line[1:] for line in cont_split[1:]]
+    data = [list(map(int, line)) for line in pa_lines]
 
     # For large matrices, use a clustermap with no individual row labels
-    fig_height = max(6, min(len(rxn_list) * 0.01, 40))
-    fig_width = max(4, len(strain_names) * 1.2)
+    n_reactions = len(reaction_names)
+    n_strains = len(strain_names)
+    fig_height = max(6, min(n_reactions * 0.01, 40))
+    fig_width = max(4, n_strains * 1.2)
 
     g = sns.clustermap(
         data,
         xticklabels=strain_names,
         yticklabels=False,
         cmap="YlOrRd",
+        cbar_pos = None,
         figsize=(fig_width, fig_height),
         dendrogram_ratio=(0.1, 0.05),
-        cbar_kws={"label": "Present"},
         method="ward",
-        metric="euclidean",
+        metric="hamming",
     )
     g.ax_heatmap.set_xlabel("Strain")
-    g.ax_heatmap.set_ylabel(f"Reactions (n={len(rxn_list)})")
+    g.ax_heatmap.set_ylabel(f"Reactions (n={n_reactions})")
     g.figure.suptitle("Reaction Presence/Absence", y=1.02)
     g.savefig(plot_path, bbox_inches="tight")
     plt.close(g.figure)
@@ -526,7 +528,7 @@ def analyse_panreactome(
         rows.append(
             f"{rxn}\t{r['count']}\t{r['fraction']:.4f}\t{r['category']}"
         )
-    output_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    output_path.write_text("\n".join(rows), encoding="utf-8")
 
     # --- Summary statistics ---
     core_count = sum(1 for r in rxn_class.values() if r["category"] == "core")
@@ -554,7 +556,7 @@ def analyse_panreactome(
         f"min_model_size\t{min(model_sizes)}",
         f"max_model_size\t{max(model_sizes)}",
     ]
-    summary_path.write_text("\n".join(summary_rows) + "\n", encoding="utf-8")
+    summary_path.write_text("\n".join(summary_rows), encoding="utf-8")
 
     logger.info(
         f"Pan-reactome: {len(rxn_list)} total reactions "
@@ -632,14 +634,14 @@ def jaccard_similarity(
                 '\t'.join(jacs_list[i*n_strains:(i+1)*n_strains])
                 for i,s in enumerate(strain_names)
                 ]
-    output_path.write_text("\n".join(jac_rows) + "\n", encoding="utf-8")
+    output_path.write_text("\n".join(jac_rows), encoding="utf-8")
 
     logger.info(
         f"Jaccard similarity analysis written to {output_path.parent}"
     )
 
     if plot_path:
-        _plot_dendrogram(plot_path, output_path, strain_names, force = force)
+        _plot_dendrogram(plot_path, output_path, force = force)
 
     return output_path
 
@@ -647,7 +649,6 @@ def jaccard_similarity(
 def _plot_dendrogram(
     plot_path: Path,
     jaccard_tsv: Path,
-    strain_names: list[str],
     force: bool = False,
 ) -> Path:
     """Render a dendrogram from Jaccard distances between strain metabolic models.
@@ -657,22 +658,19 @@ def _plot_dendrogram(
     """
     safe_init_output_file(plot_path, force = force)
     
-    n = len(strain_names)
     # Reuse the similarities on disk: row order matches strain_names (panreactome
     # writes the matrix in the same order). distance = 1 - jaccard similarity.
-    dist_matrix = np.zeros((n, n))
-    data_lines = jaccard_tsv.read_text(encoding="utf-8").strip().splitlines()[1:]
-    for i, line in enumerate(data_lines):
-        sims = line.split("\t")[1:]  # column 0 is the strain name
-        for j, sim in enumerate(sims):
-            dist_matrix[i, j] = 1.0 - float(sim)
-
+    data_lines = jaccard_tsv.read_text(encoding="utf-8").strip().splitlines()
+    strain_names = list(map(lambda x: x.split("\t", 1)[0], data_lines)) # column 0 is the strain name
+    sim_matrix = list(map(lambda x: x.split("\t")[1:], data_lines))
+    dist_matrix = list(map(lambda x: [1-float(sim) for sim in x], sim_matrix))
+    
     condensed = squareform(dist_matrix)
     Z = linkage(condensed, method="ward")
-
-    fig, ax = plt.subplots(figsize=(max(6, n * 0.8), 5))
-    dendrogram(Z, labels=strain_names, ax=ax, leaf_rotation=90)
-    ax.set_ylabel("Jaccard distance (1 - similarity)")
+    
+    fig, ax = plt.subplots(figsize=(max(6, len(strain_names) * 0.8), 5))
+    dendrogram(Z, labels=strain_names, ax=ax, orientation = 'right')
+    ax.set_ylabel("Jaccard distance")
     ax.set_title("Strain clustering by metabolic reaction content")
     fig.tight_layout()
     fig.savefig(plot_path)
@@ -781,7 +779,7 @@ def gene_essentiality(
                       )
     rows = header + list(it.chain(*rows))
     
-    output_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    output_path.write_text("\n".join(rows), encoding="utf-8")
     logger.info(f"Gene essentiality predictions written to {output_path}")
     
     return output_path
