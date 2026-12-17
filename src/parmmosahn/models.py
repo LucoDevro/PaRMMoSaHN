@@ -493,7 +493,7 @@ def _prepare_genbank(gbff: Path, proteomes_dir: Path) -> tuple[Path, bool]:
 
 def derive_strain_models(
     genomes_dir: str | Path,
-    pangenome_fasta: str | Path,
+    pangenome_dmnd: str | Path,
     panmodel_rxn_table: str | Path,
     panmodel_transp_table: str | Path,
     output_dir: str | Path,
@@ -516,8 +516,7 @@ def derive_strain_models(
     Args:
         genomes_dir (str | Path): Directory containing the new strains' GenBank or FASTA
             files.
-        pangenome_fasta (str | Path): Representative proteins used to build
-            the DIAMOND database.
+        pangenome_dmnd (str | Path): DIAMOND database of the representative proteins.
         panmodel_rxn_table (str | Path): gapseq panmodel reaction table.
         panmodel_transp_table (str | Path): gapseq panmodel transporter table.
         output_dir (str | Path): Destination folder for models and intermediate files.
@@ -538,7 +537,7 @@ def derive_strain_models(
         RuntimeError: If none of the input genomes can be prepared.
     """
     genomes_dir = Path(genomes_dir).resolve()
-    pangenome_fasta = Path(pangenome_fasta).resolve()
+    pangenome_dmnd = Path(pangenome_dmnd).resolve()
     panmodel_rxn_table = Path(panmodel_rxn_table).resolve()
     panmodel_transp_table = Path(panmodel_transp_table).resolve()
     medium_file = Path(medium_file).resolve() if medium_file else None
@@ -607,17 +606,7 @@ def derive_strain_models(
             "No genomes could be prepared for strain projection!"
         )
 
-    ## Step 2: Build Diamond DB
-    logger.info("Building DIAMOND database from pangenome representatives")
-    db_label = output_dir / pangenome_fasta.name.replace('.faa.gz', '')
-    run_command([
-        "diamond", "makedb", 
-        "--in", str(pangenome_fasta), 
-        "-d", str(db_label)
-        ])
-    db_file = db_label.with_suffix(".dmnd")
-
-    ## Step 3: Process strains (parallel or sequential)
+    ## Step 2: Process strains (parallel or sequential)
     # Thread budget: `parallel_strains` workers each run gapseq/DIAMOND with
     # `threads // parallel_strains` threads, so total CPU use stays ~`threads`.
     # When unspecified, default to threads//4 workers (~4 threads each)
@@ -637,7 +626,7 @@ def derive_strain_models(
                 genome,
                 models_workdir,
                 matches_dir,
-                db_file,
+                pangenome_dmnd,
                 panmodel_rxn_table,
                 panmodel_transp_table,
                 medium_file,
@@ -666,7 +655,7 @@ def derive_strain_models(
                 f.cancel()
             raise
             
-    ## Step 4: Gather all generated models into one output folder
+    ## Step 3: Gather all generated models into one output folder
     logger.info('Gathering the new models')
     for strain_dir in models_workdir.iterdir():
         strain = strain_dir.name

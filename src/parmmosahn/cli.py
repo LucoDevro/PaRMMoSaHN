@@ -255,11 +255,11 @@ def pan(genomes: Path,
     help="Directory of to be projected strain genomes (Genbank or protein Fasta format).",
 )
 @click.option(
-    "-rg",
-    "--reference",
+    "-rd",
+    "--reference-db",
     type=click.Path(exists=True),
     required = True,
-    help="Path to the pangenomic representatives protein FASTA.",
+    help="Path to the pangenomic representatives protein DIAMOND database.",
 )
 @click.option(
     "-pr",
@@ -336,7 +336,7 @@ def pan(genomes: Path,
 )
 def project(
     strains: str | Path,
-    reference: str | Path,
+    reference_db: str | Path,
     panmodel_rxns: str | Path,
     panmodel_transp: str | Path,
     output: str | Path,
@@ -368,7 +368,7 @@ def project(
 
     derive_strain_models(
         genomes_dir=Path(strains),
-        pangenome_fasta=Path(reference),
+        pangenome_dmnd=Path(reference_db),
         panmodel_rxn_table=Path(panmodel_rxns),
         panmodel_transp_table = Path(panmodel_transp),
         output_dir=Path(output),

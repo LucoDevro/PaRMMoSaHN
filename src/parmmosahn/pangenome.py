@@ -242,6 +242,7 @@ def build_pangenome(
     run_command(fasta_cmd, stdout_file=ppanggolin_log)
 
     # Step 6: Validate, then rename the final output file
+    logger.info("Checking results")
     extracted_fasta = output_dir / f"{partitions}_protein_families.faa.gz"
     final_fasta = output_dir / f"{label}.faa.gz"
 
@@ -249,7 +250,7 @@ def build_pangenome(
         raise ToolExecutionError(
             f"Expected output file {extracted_fasta} was not generated."
         )
-
+        
     # Guard against a degenerate representatives set (e.g. a threshold that admits no
     # family): an empty FASTA would otherwise flow silently into build_pan_model
     # and fail much later with a confusing error. Counted by streaming so a large
@@ -264,9 +265,19 @@ def build_pangenome(
         )
 
     shutil.move(extracted_fasta, final_fasta)
+    
+    # Step 7: Make a DIAMOND database for the representatives protein FASTA.
+    logger.info("Building DIAMOND database from pangenome representatives")
+    db_label = output_dir / final_fasta.name.replace('.faa.gz', '')
+    run_command([
+        "diamond", "makedb", 
+        "--in", str(final_fasta), 
+        "-d", str(db_label)
+        ])
+    
     logger.info(
         f"Pangenome construction complete ({n_families} families)! "
-        f"File saved to: {final_fasta}"
+        f"Representatives saved to: {final_fasta}"
     )
 
     return final_fasta
