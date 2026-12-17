@@ -54,11 +54,12 @@ BIGG_RXN_OVERRIDES: dict[str, str] = {}
 def parse_reac_xref(path: Path) -> tuple[dict[str, str], dict[str, str], str | None]:
     """Stream reac_xref.tsv once and build the SEED->MNXR and MNXR->BiGG dicts.
 
-    Returns
-    -------
-    seed_to_mnxr : {rxn00001: MNXR1}
-    mnxr_to_bigg : {MNXR1: GLCpts}
-    version      : MNXref version string from the file header, or None
+    Args:
+        path (Path): MetaNetX ``reac_xref.tsv`` source file.
+
+    Returns:
+        tuple: SEED-to-MNXR mapping, MNXR-to-BiGG mapping, and file version
+        string (or ``None`` if the header has no version).
     """
     seed_to_mnxr: dict[str, str] = {}
     mnxr_to_bigg: dict[str, str] = {}
@@ -95,7 +96,16 @@ def build_mapping(
     mnxr_to_bigg: dict[str, str],
     overrides: dict[str, str],
 ) -> dict[str, str]:
-    """Chain SEED -> MNXR -> BiGG, applying overrides last (overrides win)."""
+    """Build the SEED-to-BiGG reaction mapping and apply manual overrides.
+
+    Args:
+        seed_to_mnxr (dict[str, str]): SEED reaction to MetaNetX ID mapping.
+        mnxr_to_bigg (dict[str, str]): MetaNetX ID to BiGG reaction mapping.
+        overrides (dict[str, str]): Manual SEED-to-BiGG values taking priority.
+
+    Returns:
+        dict[str, str]: Combined mapping, with overrides applied last.
+    """
     result: dict[str, str] = {}
     for rxn, mnxr in seed_to_mnxr.items():
         bigg = mnxr_to_bigg.get(mnxr)
@@ -107,7 +117,12 @@ def build_mapping(
 
 
 def write_tsv(mapping: dict[str, str], output: Path) -> None:
-    """Write the two-column TSV in deterministic (sorted) order."""
+    """Write a sorted, two-column SEED-to-BiGG reaction mapping file.
+
+    Args:
+        mapping (dict[str, str]): SEED reaction to BiGG reaction mapping.
+        output (Path): Destination TSV path.
+    """
     output.parent.mkdir(parents=True, exist_ok=True)
     with open(output, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("seed_rxn_id\tbigg_rxn_id\n")
@@ -116,6 +131,15 @@ def write_tsv(mapping: dict[str, str], output: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Parse CLI arguments, build the mapping, and write its TSV output.
+
+    Args:
+        argv (list[str] | None): Optional command-line arguments; defaults to
+            ``sys.argv``.
+
+    Returns:
+        int: Exit status, with ``2`` when the input file is missing.
+    """
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument(
         "--reac-xref",

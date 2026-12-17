@@ -35,10 +35,19 @@ def clean_fasta_file(fasta_path: Path, output_path: Path | None = None) -> Path:
        sequence codes" during gapseq BLAST).
     3. Removing the U+2019 right single quote left by some upstream tools.
 
-    If *output_path* is given the cleaned FASTA is written there and *fasta_path*
-    is left untouched; otherwise the file is cleaned in place. The write is atomic,
-    so an interrupted run never leaves a half-cleaned file. Returns the path that
-    now holds the cleaned FASTA.
+    If ``output_path`` is given, the cleaned FASTA is written there and
+    ``fasta_path`` is left untouched; otherwise the file is cleaned in place.
+    The write is atomic.
+
+    Args:
+        fasta_path (Path): Source FASTA file, optionally gzip-compressed.
+        output_path (Path | None): Optional destination for the cleaned file.
+
+    Returns:
+        Path: Path containing the cleaned FASTA.
+
+    Raises:
+        Exception: Propagates an error reading or writing the FASTA file.
     """
     dest = Path(output_path) if output_path is not None else fasta_path
     logger.debug(f"Cleaning formatting for {fasta_path.name}...")
@@ -77,16 +86,21 @@ def build_pan_model(
     force: bool = False,
 ) -> Path:
     """
-    Executes 'gapseq find' on the pangenome FASTA to construct a panmetabolic model.
+    Run gapseq pathway and transporter searches on a pangenome FASTA.
 
     Args:
-        pangenome_fasta: Path to the representatives FASTA from PPanGGOLiN.
-        output_dir: Directory to save the gapseq output and logs.
-        blast_sens: Blast sensitivity parameter for gapseq (default: 150).
-        threads: Number of CPU cores to use.
+        pangenome_fasta (str | Path): PPanGGOLiN representative-protein FASTA.
+        output_dir (str | Path): Directory for gapseq output and logs.
+        blast_sens (int): gapseq bitscore/sensitivity setting.
+        threads (int): Number of threads passed to gapseq.
+        gapseq_database (str | Path | None): Optional custom gapseq database.
+        force (bool): Allow writing into an existing output directory.
 
     Returns:
-        Path to the output directory containing the panmodel results.
+        Path: Resolved output directory containing panmodel results.
+
+    Raises:
+        FileNotFoundError: If the input FASTA does not exist.
     """
     fasta_path = Path(pangenome_fasta).resolve()
     out_dir = Path(output_dir).resolve()
@@ -152,7 +166,18 @@ def filter_reaction_table(
     pan_reaction_table_file: Path, strain_blast_hits_file: Path, output_file: Path
 ) -> None:
     """
-    Filters the panmodel reaction table based on DIAMOND blast hits using Polars LazyFrames
+    Keep panmodel reactions whose representative proteins match a strain.
+
+    For each query, the best-scoring match is retained per pathway and database
+    hit, and the filtered table is written in gapseq-compatible TSV format.
+
+    Args:
+        pan_reaction_table_file (Path): Panmodel reaction table from gapseq.
+        strain_blast_hits_file (Path): DIAMOND tabular results for one strain.
+        output_file (Path): Destination filtered reaction table.
+
+    Returns:
+        None
     """
     logger.debug(f"Filtering reactions based on {strain_blast_hits_file.name}")
 
@@ -220,7 +245,18 @@ def filter_transporter_table(
     pan_transporter_table_file: Path, strain_blast_hits_file: Path, output_file: Path
 ) -> None:
     """
-    Filters the panmodel transporter table based on DIAMOND blast hits using Polars LazyFrames
+    Keep panmodel transporters whose representative proteins match a strain.
+
+    For each query, the best-scoring match per transporter is retained and the
+    filtered table is written in gapseq-compatible TSV format.
+
+    Args:
+        pan_transporter_table_file (Path): Panmodel transporter table from gapseq.
+        strain_blast_hits_file (Path): DIAMOND tabular results for one strain.
+        output_file (Path): Destination filtered transporter table.
+
+    Returns:
+        None
     """
     logger.debug(f"Filtering transporters based on {strain_blast_hits_file.name}")
     
@@ -298,7 +334,32 @@ def _process_single_strain(
     biomass: str,
     threads_per_strain: int,
 ) -> str:
-    """Process a single strain end-to-end. Returns (strain_name, skipped)."""
+    """Project the panmodel onto one strain and create its SBML model.
+
+    The workflow searches the strain proteome against the pangenome, filters
+    reaction and transporter tables, drafts a model, and optionally gap-fills
+    it with the supplied medium.
+
+    Args:
+        genome (Path): Prepared strain protein FASTA.
+        total_strains (int): Number of strains in the projection batch.
+        models_workdir (Path): Working directory for per-strain files.
+        matches_dir (Path): Directory for DIAMOND results.
+        db_file (Path): DIAMOND database built from pangenome proteins.
+        panmodel_rxn_table (Path): Panmodel reaction table.
+        panmodel_transp_table (Path): Panmodel transporter table.
+        medium_file (Path | None): Optional gap-filling medium.
+        strain_bits (int): Minimum DIAMOND bitscore for strain matches.
+        pan_bits (int): Minimum gapseq bitscore for panmodel matches.
+        biomass (str): gapseq biomass template selector.
+        threads_per_strain (int): Threads allocated to external tools.
+
+    Returns:
+        str: Sanitized strain name used for the model filename.
+
+    Raises:
+        ToolExecutionError: If gapseq does not produce the expected model.
+    """
     strain_name0 = partial_stem(genome, FASTA_EXTENSIONS)
     strain_name = re.sub(r'[:.-]', '_', strain_name0)
     if strain_name != strain_name0:
@@ -387,10 +448,14 @@ def _process_single_strain(
 
 
 def _prepare_fasta(faa: Path, proteomes_dir: Path) -> tuple[Path, bool]:
-    """
-    Prepare a Fasta proteome file for processing.
-    
-    Cleans the protein Fasta file. Returns False in case of an error, else returns True.
+    """Copy and clean a protein FASTA for strain projection.
+
+    Args:
+        faa (Path): Source protein FASTA.
+        proteomes_dir (Path): Staging directory for prepared proteomes.
+
+    Returns:
+        tuple[Path, bool]: Staged path and whether preparation succeeded.
     """
     try:
         out_faa = proteomes_dir / faa.name
@@ -405,12 +470,15 @@ def _prepare_fasta(faa: Path, proteomes_dir: Path) -> tuple[Path, bool]:
 
 
 def _prepare_genbank(gbff: Path, proteomes_dir: Path) -> tuple[Path, bool]:
-    """
-    Prepare a Genbank file for processing.
-    
-    Extracts a proteome Fasta file from it, which is cleaned afterwards,
-    and builds a Bakta-NCBI ID mapping TSV file.
-    Returns False in case of an error, else returns True.
+    """Extract and clean a proteome and build its protein-ID mapping.
+
+    Args:
+        gbff (Path): Source GenBank file.
+        proteomes_dir (Path): Staging directory for proteomes and mappings.
+
+    Returns:
+        tuple[Path, bool]: Extracted FASTA path and whether preparation
+        succeeded.
     """
     gbff_stem = partial_stem(gbff, GENBANK_EXTENSIONS)
     try:
@@ -443,14 +511,36 @@ def derive_strain_models(
     force: bool = False,
 ) -> Path:
     """
-    Uses diamond and gapseq to project the pan-model onto individual strains.
-    Accepts both Genbanks (.gbff, .gbk, .gb) (extracts CDS) and protein Fastas
-    (.faa, .fasta, .fa) (direct mapping).
+    Project a panmodel onto GenBank or protein-FASTA strain inputs.
+
+    GenBank inputs are translated to proteomes; protein FASTAs are staged
+    directly. Each prepared strain is searched against the panmodel using
+    DIAMOND and then drafted, optionally gap-filled, with gapseq.
 
     Args:
-        parallel_strains: Number of strains to process concurrently. Each strain
+        genomes_dir (str | Path): Directory containing strain GenBank or FASTA
+            files.
+        pangenome_fasta (str | Path): Representative proteins used to build
+            the DIAMOND database.
+        panmodel_rxn_table (str | Path): gapseq panmodel reaction table.
+        panmodel_transp_table (str | Path): gapseq panmodel transporter table.
+        output_dir (str | Path): Destination for models and intermediate files.
+        medium_file (str | Path | None): Optional medium used for gap-filling.
+        strain_bits (int): Minimum strain-match bitscore.
+        pan_bits (int): Minimum panmodel bitscore.
+        biomass (str): gapseq biomass template selector.
+        threads (int): Total thread budget for external tools.
+        parallel_strains (int): Number of strains to process concurrently. Each strain
             receives threads // parallel_strains CPU threads. Default 1 (sequential).
             Recommended: 2–4 on 8–16 GB machines (each strain peaks at ~1.5 GB RAM).
+        force (bool): Allow writing into existing output subdirectories.
+
+    Returns:
+        Path: Directory containing the successfully generated strain models.
+
+    Raises:
+        FileNotFoundError: If no supported genome or FASTA files are present.
+        RuntimeError: If none of the input genomes can be prepared.
     """
     genomes_dir = Path(genomes_dir).resolve()
     pangenome_fasta = Path(pangenome_fasta).resolve()

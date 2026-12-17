@@ -17,7 +17,14 @@ logger = logging.getLogger(__name__)
 
 
 def get_genbank_files(genomes_dir: Path) -> list[Path]:
-    """Helper to find all genbank extensions."""
+    """Find supported GenBank files directly inside a directory.
+
+    Args:
+        genomes_dir (Path): Directory to search.
+
+    Returns:
+        list[Path]: Matching files, in extension-grouped order.
+    """
     files: list[Path] = []
     for ext in GENBANK_EXTENSIONS:
         files.extend(genomes_dir.glob(f'*{ext}'))
@@ -26,15 +33,36 @@ def get_genbank_files(genomes_dir: Path) -> list[Path]:
 
 
 def clean_genbank_files(genomes_dir: Path, cleaned_dir: Path, threads: int) -> list[Path]:
-    """Return the GenBank files to feed PPanGGOLiN, cleaning curly apostrophes.
+    """Prepare GenBank files for PPanGGOLiN without modifying source files.
 
-    Non-destructive: files that need cleaning are rewritten as copies in
-    *work_dir* and the user's originals in *genomes_dir* are never modified.
-    Clean files are returned by their original path (no copy is made). If
-    *work_dir* is ``None`` no copies are written and the original paths are
-    returned unchanged.
+    Files containing a right single quotation mark are copied to
+    ``cleaned_dir`` with that character removed; unchanged files are returned
+    from their original locations.
+
+    Args:
+        genomes_dir (Path): Directory containing the source GenBank files.
+        cleaned_dir (Path): Directory for copies of files that need cleaning.
+        threads (int): Maximum number of files to process concurrently.
+
+    Returns:
+        list[Path]: Input paths ready for PPanGGOLiN, or an empty list when no
+            supported GenBank files are found.
+
+    Raises:
+        Exception: Propagates an error raised while reading a GenBank file.
     """
-    def _clean_one_genbank_file(gb_path: Path, cleaned_dir: Path) -> bool:
+    def _clean_one_genbank_file(
+        gb_path: Path, cleaned_dir: Path
+    ) -> tuple[Path, bool]:
+        """Read one GenBank file and copy it only if cleaning is required.
+
+        Args:
+            gb_path (Path): Source GenBank file.
+            cleaned_dir (Path): Directory for a cleaned copy.
+
+        Returns:
+            tuple[Path, bool]: Selected file path and whether it was cleaned.
+        """
         try:
             with open_file(gb_path) as gb_handle:
                 content = gb_handle.read()
@@ -86,9 +114,15 @@ def create_annotations_list(
     paths: list[Path], output_list: Path) -> int:
     """Generate the annotation batch file for PPanGGOLiN.
 
-    Turns a list of paths into a text file with every path on a separate line.
-    
-    Returns the number of files included in the annotation batch file.
+    Each line contains a file name followed by its resolved path, separated
+    by a tab.
+
+    Args:
+        paths (list[Path]): GenBank files to include.
+        output_list (Path): Destination text file.
+
+    Returns:
+        int: Number of files written.
     """
     logger.debug(f"Generating annotations list at {output_list}...")
 
@@ -111,24 +145,28 @@ def build_pangenome(
     force: bool = False,
 ) -> Path:
     """
-    Executes the PPanGGOLiN pipeline to build a pangenome and extract the included gene families.
+    Run PPanGGOLiN to cluster genomes and export protein-family representatives.
 
     Args:
-        genomes_dir: Directory containing input .gbff files.
-        output_dir: Directory where PPanGGOLiN will write its output.
-        label: Name label for the final fasta file (e.g., 'clostridiales').
-        cluster_id: Identity threshold for clustering.
-        cluster_cov: Coverage threshold for clustering.
-        threads: Number of CPU threads to use.
-        tmp_dir: Optional temporary directory for heavy clustering operations.
-        add_all: If True, export *all* gene families
-        occurrence: Value in (0, 1] to override the default 2/n_genomes
-             gene family occurrence threshold.
-        force: If True, force overwriting any existing output
+        genomes_dir (str | Path): Directory containing input GenBank files.
+        output_dir (str | Path): Directory for PPanGGOLiN output and logs.
+        label (str): Label used for the exported FASTA filename.
+        cluster_id (float): Minimum identity threshold for gene-family
+            clustering.
+        cluster_cov (float): Minimum coverage threshold for clustering.
+        threads (int): Number of threads passed to PPanGGOLiN.
+        add_all (bool): Export all families instead of only soft-core families.
+        occurrence (float | None): Optional soft-core occurrence threshold in
+            the range ``(0, 1]``. Defaults to ``2 / number of genomes``.
+        force (bool): Allow writing into an existing output directory.
 
     Returns:
-        Path to the exported protein-family FASTA: only included families by
-        default, or the full pangenome proteome when ``add_all`` is set.
+        Path: Exported, compressed representative-protein FASTA.
+
+    Raises:
+        ToolExecutionError: If no input genomes are staged, the expected FASTA
+            is missing, or PPanGGOLiN exports no qualifying families.
+        ValueError: If ``occurrence`` is outside ``(0, 1]``.
     """
     genomes_dir = Path(genomes_dir)
     output_dir = Path(output_dir)

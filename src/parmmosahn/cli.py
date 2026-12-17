@@ -38,7 +38,12 @@ logger = logging.getLogger(__name__)
 
 
 def _setup_logging(verbose: bool, quiet: bool) -> None:
-    """Configure logging level based on CLI flags."""
+    """Configure application logging from the global verbosity options.
+
+    Args:
+        verbose (bool): Enable debug-level logging.
+        quiet (bool): Limit output to warnings and errors.
+    """
     if verbose:
         level = logging.DEBUG
     elif quiet:
@@ -81,8 +86,12 @@ def _setup_logging(verbose: bool, quiet: bool) -> None:
 @click.version_option(None, "-v", "--version")
 @click.pass_context
 def cli(ctx, verbose, quiet):
-    """
-    PaRMMoSaHN: Pangenome Reference-based Metabolic Modelling by Saving Homolog Networks.
+    """Initialize the CLI context and configure logging.
+
+    Args:
+        ctx (click.Context): Click context shared by commands.
+        verbose (bool): Enable debug-level logging.
+        quiet (bool): Limit output to warnings and errors.
     """
     ctx.ensure_object(dict)
     ctx.obj["verbose"] = verbose
@@ -188,7 +197,21 @@ def pan(genomes: Path | None,
         occurrence: float | None = None,
         force: bool = False,
         ):
-    """Construct the pangenome and build the panmodel."""
+    """Build a pangenome and use its representative proteins to build a panmodel.
+
+    Args:
+        genomes (Path | None): Directory containing input genomes.
+        output (Path | None): Destination directory for pipeline outputs.
+        label (str): Label used for the exported pangenome FASTA.
+        pan_bits (int): gapseq bitscore threshold for panmodel construction.
+        cluster_id (float): PPanGGOLiN gene-family identity threshold.
+        cluster_cov (float): PPanGGOLiN gene-family coverage threshold.
+        threads (int): Number of threads allocated to external tools.
+        gapseq_database (str | Path | None): Optional custom gapseq database.
+        add_all (bool): Include all gene families in the pangenome FASTA.
+        occurrence (float | None): Optional gene-family occurrence threshold.
+        force (bool): Allow writing into an existing output directory.
+    """
     output_path = Path(output)
     
     safe_init_output_dir(output_path, force = force)
@@ -325,7 +348,22 @@ def project(
     workers,
     force
 ):
-    """Project strain-specific models from the panmodel by homology matches."""
+    """Project strain-specific metabolic models from a panmodel.
+
+    Args:
+        strains (str | Path): Directory of GenBank or protein-FASTA genomes.
+        reference (str | Path): Pangenome representative-protein FASTA.
+        panmodel_rxns (str | Path): Panmodel reaction table.
+        panmodel_transp (str | Path): Panmodel transporter table.
+        output (str | Path): Destination directory.
+        medium (str | None): Optional medium CSV for gap-filling.
+        threads (int): Total thread budget for external tools.
+        strain_bits (int): Minimum DIAMOND bitscore for strain matches.
+        pan_bits (int): Minimum gapseq bitscore for panmodel matches.
+        biomass (str): gapseq biomass template selector.
+        workers (int): Number of strains to process concurrently.
+        force (bool): Allow writing into existing output directories.
+    """
     logger.info("Going to project strain models")
 
     derive_strain_models(
@@ -384,7 +422,15 @@ def project(
     help = "Overwrite existing output"
 )
 def evaluate(models, output, excel, threads, force):
-    """Run memote evaluation for a directory of models."""
+    """Evaluate models with MEMOTE and optionally create a curation workbook.
+
+    Args:
+        models (str | Path): Directory containing SBML model files.
+        output (str | Path): Destination directory for MEMOTE reports.
+        excel (str | Path | None): Optional destination workbook for findings.
+        threads (int): Thread budget used to choose concurrent workers.
+        force (bool): Allow writing into existing output paths.
+    """
     models_path = Path(models)
     output_path = Path(output)
     if excel:
@@ -426,8 +472,11 @@ def evaluate(models, output, excel, threads, force):
     help = "Overwrite existing output"
 )
 def init_curation(output: Path, force: bool) -> None:
-    """
-    Write an empty curation spreadsheet.
+    """Create an empty curation workbook.
+
+    Args:
+        output (Path): Destination workbook path.
+        force (bool): Allow overwriting an existing workbook.
     """
     output_excel = Path(output)
     logger.info(f"Writing curation template to {output_excel.name}...")
@@ -469,7 +518,14 @@ def init_curation(output: Path, force: bool) -> None:
     help = "Overwrite existing output"
 )
 def curate(source_models, curated_models, db, force):
-    """Curate a directory of models using an existing curation spreadsheet."""
+    """Apply decisions from a curation workbook to a directory of models.
+
+    Args:
+        source_models (str | Path): Directory containing source SBML models.
+        curated_models (str | Path): Destination for curated models.
+        db (str | Path): Excel workbook containing curation decisions.
+        force (bool): Allow writing into an existing output directory.
+    """
     logger.info('Starting model curation')
     out = Path(curated_models)
     apply_curations(Path(source_models), Path(db), out, force = force)
@@ -525,7 +581,17 @@ def curate(source_models, curated_models, db, force):
     help = "Overwrite existing output"
 )
 def polish(models, output, gene_mappings, rename_to_bigg, threads, force):
-    """Polish a folder of models by enriching cross-refs."""
+    """Enrich model annotations and optionally rename SEED IDs to BiGG IDs.
+
+    Args:
+        models (str | Path): Directory containing SBML models.
+        output (str | Path): Destination for enriched models.
+        gene_mappings (str | Path | None): Optional directory of gene mapping
+            TSV files.
+        rename_to_bigg (bool): Rename primary SEED IDs when a BiGG ID exists.
+        threads (int): Maximum number of models processed concurrently.
+        force (bool): Allow writing into an existing output directory.
+    """
     models_path = Path(models)
     output_path = Path(output)
     if gene_mappings:
@@ -579,7 +645,14 @@ def polish(models, output, gene_mappings, rename_to_bigg, threads, force):
     help = "Overwrite existing output"
 )
 def convert(models, output, threads, force):
-    """Convert models to JSON and MATLAB formats."""
+    """Copy SBML models and export JSON and MATLAB representations.
+
+    Args:
+        models (str | Path): Directory containing SBML model files.
+        output (str | Path): Destination directory.
+        threads (int): Maximum number of models converted concurrently.
+        force (bool): Allow writing into an existing output directory.
+    """
     models_path = Path(models)
     xml_count = len(list(models_path.glob("*.xml")))
     
@@ -592,7 +665,7 @@ def convert(models, output, threads, force):
 
 @cli.group(help_priority = 8)
 def analyze():
-    """Model analyses (FBA, auxotrophies, Jaccard, panreactomes etc.)."""
+    """Group comparative model-analysis commands."""
     pass
 
 
@@ -639,7 +712,16 @@ def analyze():
     help = "Overwrite existing output"
 )
 def fba(models, output, medium, min_flux, threads, force):
-    """Run FBA on each model and produce a comparative growth rate summary."""
+    """Run FBA and report growth and active exchange fluxes for each model.
+
+    Args:
+        models (str | Path): Directory containing SBML models.
+        output (str | Path): Base output path for summary and flux files.
+        medium (str | Path | None): Optional CSV used to replace model media.
+        min_flux (float): Minimum absolute flux to report.
+        threads (int): Maximum number of models processed concurrently.
+        force (bool): Allow overwriting existing output files.
+    """
 
     logger.info(f"Running FBA summary on models in {models}...")
     fba_summary(
@@ -699,7 +781,17 @@ def fba(models, output, medium, min_flux, threads, force):
     help = "Overwrite existing output"
 )
 def auxotrophy(models, output, medium, threshold, threads, force):
-    """Screen for auxotrophies by single-component medium knockouts."""
+    """Measure growth after knocking out each medium component.
+
+    Args:
+        models (str | Path): Directory containing SBML models.
+        output (str | Path): Destination TSV file.
+        medium (str | Path | None): Optional CSV used to replace model media.
+        threshold (float): Growth threshold option; raw growth values are
+            reported without classification.
+        threads (int): Maximum number of models processed concurrently.
+        force (bool): Allow overwriting the output file.
+    """
     logger.info(f"Running auxotrophy screen on models in {models}...")
     auxotrophy_screen(
         models_dir=Path(models),
@@ -751,7 +843,16 @@ def auxotrophy(models, output, medium, threshold, threads, force):
     help = "Overwrite existing output"
 )
 def pa(models, output, plot_path, threads, force):
-    """Build a reaction presence/absence matrix across strains."""
+    """Build a reaction presence/absence matrix and optional heatmap.
+
+    Args:
+        models (str | Path): Directory containing SBML models.
+        output (str | Path): Destination TSV file.
+        plot_path (str | Path | None): Optional clustered heatmap destination.
+        threads (int): Accepted for interface consistency; matrix construction
+            is not parallelized.
+        force (bool): Allow overwriting output files.
+    """
     logger.info(f"Building presence/absence matrix for models in {models}...")
     if plot_path:
         plot_path = Path(plot_path)
@@ -812,7 +913,17 @@ def pa(models, output, plot_path, threads, force):
     help = "Overwrite existing output"
 )
 def panreactome(models, output, core_threshold, cloud_threshold, threads, force):
-    """Characterize the panreactome: core/accessory/unique reactions."""
+    """Classify pan-reactome reactions as core, accessory, or unique.
+
+    Args:
+        models (str | Path): Directory containing SBML models.
+        output (str | Path): Destination TSV file.
+        core_threshold (float): Minimum occurrence fraction for core reactions.
+        cloud_threshold (float): Maximum occurrence fraction for unique
+            reactions.
+        threads (int): Maximum number of reactions classified concurrently.
+        force (bool): Allow overwriting output files.
+    """
     logger.info(f"Analyzing panreactome from models in {models}...")
     analyse_panreactome(
         models_dir=Path(models),
@@ -864,7 +975,15 @@ def panreactome(models, output, core_threshold, cloud_threshold, threads, force)
     help = "Overwrite existing output"
 )
 def jaccard(models, output, plot_path, threads, force):
-    """Make a Jaccard similarity analysis of the models' contents."""
+    """Calculate pairwise Jaccard similarity between model reaction sets.
+
+    Args:
+        models (str | Path): Directory containing SBML models.
+        output (str | Path): Destination TSV file.
+        plot_path (str | Path | None): Optional dendrogram image destination.
+        threads (int): Maximum number of pair comparisons run concurrently.
+        force (bool): Allow overwriting output files.
+    """
     logger.info(f"Doing a Jaccard similarity analysis of the models in {models}...")
     if plot_path:
         plot_path = Path(plot_path)
@@ -911,7 +1030,14 @@ def jaccard(models, output, plot_path, threads, force):
     help = "Overwrite existing output"
 )
 def dead_ends(models, output, threads, force):
-    """Report dead-end metabolites and fully-blocked reactions in each model."""
+    """Report dead-end metabolite counts for each model.
+
+    Args:
+        models (str | Path): Directory containing SBML models.
+        output (str | Path): Destination TSV file.
+        threads (int): Maximum number of models processed concurrently.
+        force (bool): Allow overwriting the output file.
+    """
     logger.info(f"Building dead-ends report from models in {models}...")
     find_dead_ends(
         models_dir=Path(models), 
@@ -976,7 +1102,18 @@ def dead_ends(models, output, threads, force):
     help = "Overwrite existing output"
 )
 def essentiality(models, output, medium, essential_fraction, min_wt_growth, threads, force):
-    """Predict essential genes via single knockout FBA."""
+    """Predict essential genes using single-gene deletion FBA.
+
+    Args:
+        models (str | Path): Directory containing SBML models.
+        output (str | Path): Destination TSV file.
+        medium (str | Path | None): Optional CSV used to replace model media.
+        essential_fraction (float): Maximum knockout-to-wild-type growth ratio
+            for classifying a gene as essential.
+        min_wt_growth (float): Minimum wild-type growth required for analysis.
+        threads (int): Maximum number of models processed concurrently.
+        force (bool): Allow overwriting the output file.
+    """
     logger.info(f"Running gene essentiality analysis on models in {models}...")
     gene_essentiality(
         models_dir=Path(models),
@@ -996,11 +1133,13 @@ _DOCTOR_REQUIRED_TOOLS = ("ppanggolin", "gapseq", "diamond")
 
 
 def _collect_doctor_report() -> dict:
-    """Single source of truth for the data both --text and --json render.
+    """Collect environment, bundled-data, and host-resource diagnostics.
 
-    Splitting the data collection from the rendering keeps the two output
-    modes from drifting and makes the JSON shape testable independently of
-    the human-readable layout.
+    The returned data is shared by the human-readable and JSON renderers.
+
+    Returns:
+        dict: Version, required tool status, bundled-data status, host
+        resources, worker recommendation, and warnings.
     """
     env = check_environment()
     bundled = check_bundled_data()
@@ -1050,7 +1189,11 @@ def _collect_doctor_report() -> dict:
 
 
 def _render_doctor_text(report: dict) -> None:
-    """Print the human-readable doctor report."""
+    """Print the environment report in a human-readable format.
+
+    Args:
+        report (dict): Report produced by :func:`_collect_doctor_report`.
+    """
     click.echo("PaRMMoSaHN Environment Check")
     click.echo("=" * 40)
 
@@ -1109,7 +1252,11 @@ def _render_doctor_text(report: dict) -> None:
     ),
 )
 def doctor(json_out: bool):
-    """Check for required external tools and report their versions."""
+    """Check required tools, packaged lookup tables, and host resources.
+
+    Args:
+        json_out (bool): Write the report as JSON instead of formatted text.
+    """
     report = _collect_doctor_report()
     if json_out:
         click.echo(json.dumps(report, indent=2, sort_keys=True, default=str))
@@ -1120,6 +1267,7 @@ def doctor(json_out: bool):
 
 
 def main():
+    """Run the PaRMMoSaHN command-line interface."""
     cli()
 
 
