@@ -31,8 +31,7 @@ def clean_fasta_file(fasta_path: Path, output_path: Path | None = None) -> Path:
     Clean a FASTA file by:
     1. Truncating headers at the first space (descriptions break gapseq's regex).
     2. Stripping trailing ``*`` stop codons that PPanGGOLiN adds to representative
-       sequences (these make R/Biostrings report thousands of "invalid one-letter
-       sequence codes" during gapseq BLAST).
+    sequences (avoids gapseq error messages).
     3. Removing the U+2019 right single quote left by some upstream tools.
 
     If ``output_path`` is given, the cleaned FASTA is written there and

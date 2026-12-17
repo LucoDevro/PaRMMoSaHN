@@ -182,7 +182,7 @@ def annotate_genes(
     Supports two ID formats:
     - NCBI-style: ``AEP93129_1`` → ``AEP93129.1``
     - Bakta-style: ``G_gnl_Bakta_{tag}_{counter}`` → ``gnl|Bakta|{tag}_{counter}``
-      → looked up via *gene_mapping* dict (protein_id → RefSeq accession)
+    → looked up via *gene_mapping* dict (protein_id → RefSeq accession)
 
     Args:
         model (cobra.Model): Model whose genes are annotated in place.
@@ -436,13 +436,13 @@ def rename_to_bigg(
 
     Three rename classes:
     - Metabolites ``cpd#####_{c0,e0,p0}`` -> ``{bigg}_{c,e,p}`` via
-      ``seed_to_bigg.tsv``.
+    ``seed_to_bigg.tsv``.
     - Exchange reactions ``EX_cpd#####_e0`` -> ``EX_{bigg}_e``, driven by the
-      same metabolite mapping.
+    same metabolite mapping.
     - Internal reactions ``rxn#####_{c0,...}`` -> BiGG ID. Policy B (see
-      :func:`_pick_bigg_reaction_id`): prefer any pre-existing ``bigg.reaction``
-      annotation (gapseq writes these with compartment context); fall back to
-      ``seed_rxn_to_bigg.tsv``.
+    :func:`_pick_bigg_reaction_id`): prefer any pre-existing ``bigg.reaction``
+    annotation (gapseq writes these with compartment context); fall back to
+    ``seed_rxn_to_bigg.tsv``.
 
     The original SEED ID is already carried in ``seed.compound`` /
     ``seed.reaction`` for most entities post-gapseq, so renaming
