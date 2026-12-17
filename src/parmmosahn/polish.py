@@ -1,6 +1,6 @@
 """Offline annotation enrichment for FAIR-compliant metabolic models.
 
-Recovers database cross-references that gapseq and ModelPolisher don't add:
+Recovers database cross-references that gapseq didn't add:
 - Genes: NCBI protein accessions from mangled SId-safe gene IDs
 - Reactions: BRENDA from EC codes (1:1 mapping), RHEA from SEED/MetaNetX via bundled TSV
 """
@@ -25,7 +25,7 @@ logging.getLogger("cobra.medium.boundary_types").setLevel(logging.WARNING)
 # MIRIAM identifiers.org URIs (e.g. https://identifiers.org/bigg.metabolite/glc__D)
 # by cobra.io.write_sbml_model at write time. We deliberately store bare IDs in
 # the dict — this is cobrapy's convention and produces the canonical URI form
-# in the on-disk SBML. See tests/test_annotation.py for the regression test.
+# in the on-disk SBML.
 
 # SBO terms for SBML reaction/metabolite classification (MIRIAM standard)
 _SBO = {
@@ -40,7 +40,7 @@ _SBO = {
 # Pattern for gapseq-mangled gene IDs:
 #   {accession}_{version}  e.g. AEP93129_1
 # We recover {accession}.{version} as the NCBI protein accession.
-# Handles underscore-containing prefixes like NP_391935_1_1_308 → NP_391935.1
+# Handles underscore-containing prefixes like NP_391935_1 → NP_391935.1
 _GENE_ID_RE = re.compile(r"^(?P<acc>[A-Za-z]{2,3}_?\d+)_(?P<ver>\d+)$")
 
 # Exchange reaction ID pattern for gapseq/SEED models: EX_cpd#####_e0
@@ -59,15 +59,23 @@ _SEED_RXN_RE = re.compile(r"^(rxn\d+)_[a-z]\d*$")
 _SEED_TO_BIGG_COMPARTMENT = {"c0": "c", "e0": "e", "p0": "p"}
 
 # Pattern for Bakta-style gene IDs produced by PPanGGOLiN + gapseq:
-#   G_gnl_Bakta_{assembly}_{ver}_{locus}_{start}_{end}
-#   e.g. G_gnl_Bakta_GCF_000144625_1_00215_3_298
+#   G_gnl_Bakta_{tag}_{counter}
+#   e.g. G_gnl_Bakta_GCF_000144625_1_00215
 _BAKTA_GENE_ID_RE = re.compile(
-    r"^(?:G_)?gnl_Bakta_(?P<core>.+)_(?P<counter>\d+)$"
+    r"^(?:G_)?gnl_Bakta_(?P<tag>.+)_(?P<counter>\d+)$"
 )
 
 
 def load_gene_mapping(tsv_path: Path) -> dict[str, str]:
-    """Load a protein_id → RefSeq accession mapping from a two-column TSV."""
+    """Load protein IDs and RefSeq accessions from a two-column TSV.
+
+    Args:
+        tsv_path (Path): Mapping file with protein ID in column one.
+
+    Returns:
+        dict[str, str]: Mapping from protein ID to RefSeq accession. Missing
+            files and malformed rows produce an empty or partial mapping.
+    """
     mapping: dict[str, str] = {}
     if not tsv_path.exists():
         return mapping
@@ -80,11 +88,14 @@ def load_gene_mapping(tsv_path: Path) -> dict[str, str]:
 
 
 def _load_tsv_mapping(tsv_name: str) -> dict[str, str]:
-    """Load a two-column TSV from the bundled data directory into a dict.
+    """Load a bundled two-column TSV into a dictionary.
 
-    Returns an empty mapping (with a warning) if the bundled resource is missing
-    or empty, so a packaging gap degrades enrichment gracefully rather than
-    aborting the whole run with ``FileNotFoundError`` / ``StopIteration``.
+    Args:
+        tsv_name (str): Name of the TSV resource in ``parmmosahn.data``.
+
+    Returns:
+        dict[str, str]: First-column keys mapped to second-column values.
+            Missing resources are logged and return an empty mapping.
     """
     resource = files("parmmosahn.data").joinpath(tsv_name)
     mapping: dict[str, str] = {}
@@ -105,7 +116,15 @@ def _load_tsv_mapping(tsv_name: str) -> dict[str, str]:
 
 
 def _get_annotation(entity, key: str) -> list[str]:
-    """Get annotation values for a given key from a cobra entity."""
+    """Normalize one COBRA annotation value to a list of strings.
+
+    Args:
+        entity (object): COBRA gene, reaction, or metabolite to inspect.
+        key (str): Annotation namespace to retrieve.
+
+    Returns:
+        list[str]: Annotation values, or an empty list if absent or unsupported.
+    """
     annot = getattr(entity, "annotation", {})
     if not isinstance(annot, dict):
         return []
@@ -120,7 +139,19 @@ def _get_annotation(entity, key: str) -> list[str]:
 
 
 def _add_annotation(entity, key: str, value: str) -> bool:
-    """Add a single annotation value if not already present. Returns True if added."""
+    """Add an annotation value unless it is already present.
+
+    Existing scalar values are promoted to a list when a distinct value is
+    added.
+
+    Args:
+        entity (object): COBRA gene, reaction, or metabolite to update.
+        key (str): Annotation namespace.
+        value (str): Value to add.
+
+    Returns:
+        bool: Whether the annotation was added.
+    """
     annot = getattr(entity, "annotation", None)
     if annot is None:
         entity.annotation = {}
@@ -150,10 +181,16 @@ def annotate_genes(
 
     Supports two ID formats:
     - NCBI-style: ``AEP93129_1`` → ``AEP93129.1``
-    - Bakta-style: ``G_gnl_Bakta_{label}_{gene_counter}`` → ``gnl|Bakta|{label}_{gene_counter}``
+    - Bakta-style: ``G_gnl_Bakta_{tag}_{counter}`` → ``gnl|Bakta|{tag}_{counter}``
       → looked up via *gene_mapping* dict (protein_id → RefSeq accession)
 
-    Returns the number of genes annotated.
+    Args:
+        model (cobra.Model): Model whose genes are annotated in place.
+        gene_mapping (dict[str, str] | None): Optional mapping for Bakta protein
+            IDs to RefSeq accessions.
+
+    Returns:
+        int: Number of genes newly annotated.
     """
     count = 0
     for gene in model.genes:
@@ -170,9 +207,9 @@ def annotate_genes(
         if gene_mapping:
             bm = _BAKTA_GENE_ID_RE.match(gene.id)
             if bm:
-                core = bm.group('core')
-                gene_counter = bm.group('counter')
-                bakta_id = f'gnl|Bakta|{core}_{gene_counter}'
+                tag = bm.group('tag')
+                counter = bm.group('counter')
+                bakta_id = f'gnl|Bakta|{tag}_{counter}'
                 ncbi_acc = gene_mapping.get(bakta_id)
                 if ncbi_acc and _add_annotation(gene, "ncbiprotein", ncbi_acc):
                     count += 1
@@ -190,18 +227,16 @@ def annotate_reactions(
 ) -> dict[str, int]:
     """Enrich reaction annotations with BRENDA (from EC) and RHEA (from SEED/MetaNetX).
 
-    Parameters
-    ----------
-    model : cobra.Model
-        The model to annotate in-place.
-    seed_rhea : dict, optional
-        Mapping of SEED reaction IDs to RHEA IDs. Loaded from bundled data if None.
-    mnxr_rhea : dict, optional
-        Mapping of MetaNetX reaction IDs to RHEA IDs. Loaded from bundled data if None.
+    Args:
+        model (cobra.Model): Model whose reactions are annotated in place.
+        seed_rhea (dict[str, str] | None): SEED-to-RHEA mapping; loaded from
+            bundled data when omitted.
+        mnxr_rhea (dict[str, str] | None): MetaNetX-to-RHEA mapping; loaded
+            from bundled data when omitted.
 
-    Returns
-    -------
-    dict with keys 'brenda' and 'rhea', each mapping to the count of annotations added.
+    Returns:
+        dict[str, int]: Counts of annotations added under ``brenda`` and
+        ``rhea``.
     """
     if seed_rhea is None:
         seed_rhea = _load_tsv_mapping("seed_to_rhea.tsv")
@@ -251,11 +286,16 @@ def annotate_exchanges(
     - ``bigg.metabolite`` is written on the boundary metabolite
     - ``bigg.reaction``  is written on the reaction itself (e.g. ``EX_glc__D_e``)
 
-    Uses the bundled ``seed_to_bigg.tsv`` (2900+ entries built from MetaNetX
-    chem_xref plus supervisor-verified overrides) unless *seed_bigg* is supplied.
+    Uses the bundled SEED-to-BiGG mapping when ``seed_bigg`` is omitted.
 
-    Returns the number of exchange reactions annotated with ``bigg.reaction``
-    (idempotent: already-present annotations are not re-added and not counted).
+    Args:
+        model (cobra.Model): Model whose exchange reactions are annotated.
+        seed_bigg (dict[str, str] | None): Optional SEED compound to BiGG
+            metabolite mapping.
+
+    Returns:
+        int: Number of exchange reactions receiving a new ``bigg.reaction``
+        annotation.
     """
     if seed_bigg is None:
         seed_bigg = _load_tsv_mapping("seed_to_bigg.tsv")
@@ -286,7 +326,13 @@ def annotate_metabolites(
     periplasm, …).  Boundary metabolites of exchange reactions already
     annotated by :func:`annotate_exchanges` are skipped (idempotent).
 
-    Returns the number of metabolites newly annotated.
+    Args:
+        model (cobra.Model): Model whose metabolites are annotated.
+        seed_bigg (dict[str, str] | None): Optional SEED compound to BiGG
+            metabolite mapping.
+
+    Returns:
+        int: Number of metabolites receiving a new BiGG annotation.
     """
     if seed_bigg is None:
         seed_bigg = _load_tsv_mapping("seed_to_bigg.tsv")
@@ -317,7 +363,11 @@ def annotate_sbo_terms(model: cobra.Model) -> dict[str, int]:
 
     All metabolites receive SBO:0000247 ("simple chemical").
 
-    Returns ``{"reactions": n_added, "metabolites": n_added}``.
+    Args:
+        model (cobra.Model): Model whose reactions and metabolites are annotated.
+
+    Returns:
+        dict[str, int]: Numbers of newly annotated reactions and metabolites.
     """
     exchange_ids = {rxn.id for rxn in model.exchanges}
     demand_ids = {rxn.id for rxn in model.demands}
@@ -350,13 +400,20 @@ def annotate_sbo_terms(model: cobra.Model) -> dict[str, int]:
 def _pick_bigg_reaction_id(
     rxn: "cobra.Reaction", seed_rxn_bigg: dict[str, str]
 ) -> str | None:
-    """Policy B: prefer an existing bigg.reaction annotation over the TSV.
+    """Select a BiGG ID, preferring the reaction's existing annotation.
 
     Gapseq sometimes emits a list of compartment-pinned BiGG variants on a
     single SEED reaction (e.g. ['PPA', 'PPA_1pp', 'IDPh', 'IDPm']). When such
     a list is present we take the first entry — it has compartment context
     that the MNX chain in the bundled TSV lacks. Only when no bigg.reaction
-    annotation exists at all do we fall back to seed_rxn_bigg.
+    annotation exists at all do we fall back to ``seed_rxn_bigg``.
+
+    Args:
+        rxn (cobra.Reaction): Reaction whose ID and annotations are inspected.
+        seed_rxn_bigg (dict[str, str]): SEED-to-BiGG reaction mapping.
+
+    Returns:
+        str | None: Selected BiGG reaction ID, if available.
     """
     existing = (rxn.annotation or {}).get("bigg.reaction")
     if existing:
@@ -379,7 +436,7 @@ def rename_to_bigg(
 
     Three rename classes:
     - Metabolites ``cpd#####_{c0,e0,p0}`` -> ``{bigg}_{c,e,p}`` via
-      ``seed_to_bigg.tsv`` (~52 % coverage on the audit cohort).
+      ``seed_to_bigg.tsv``.
     - Exchange reactions ``EX_cpd#####_e0`` -> ``EX_{bigg}_e``, driven by the
       same metabolite mapping.
     - Internal reactions ``rxn#####_{c0,...}`` -> BiGG ID. Policy B (see
@@ -388,13 +445,19 @@ def rename_to_bigg(
       ``seed_rxn_to_bigg.tsv``.
 
     The original SEED ID is already carried in ``seed.compound`` /
-    ``seed.reaction`` for >99 % / >91 % of entities post-gapseq, so renaming
+    ``seed.reaction`` for most entities post-gapseq, so renaming
     does not lose provenance. Collisions with an ID already in the model are
-    skipped with a WARN log; running on an already-renamed model is a no-op
+    skipped with a WARN log. Running on an already-renamed model is a no-op
     (the regex match fails on BiGG-form IDs).
 
-    Returns ``{'metabolites', 'reactions_internal', 'reactions_exchange',
-    'collisions_skipped'}``.
+    Args:
+        model (cobra.Model): Model whose primary IDs are renamed in place.
+        seed_bigg (dict[str, str] | None): Optional SEED compound mapping.
+        seed_rxn_bigg (dict[str, str] | None): Optional SEED reaction mapping.
+
+    Returns:
+        dict[str, int]: Counts for renamed metabolites, internal reactions,
+        exchange reactions, and skipped ID collisions.
     """
     if seed_bigg is None:
         seed_bigg = _load_tsv_mapping("seed_to_bigg.tsv")
@@ -495,8 +558,23 @@ def _polish_one_model(
         rename: bool = False,
         seed_rxn_bigg: dict | None = None,
         ) -> dict[str: int | bool]:
-    """
-    
+    """Enrich one SBML model and write the result to the output directory.
+
+    A per-model failure is logged and returned in the result rather than
+    aborting the batch.
+
+    Args:
+        xml (Path): Source SBML model.
+        output_dir (Path): Destination directory.
+        seed_rhea (dict): SEED reaction-to-RHEA mapping.
+        mnxr_rhea (dict): MetaNetX reaction-to-RHEA mapping.
+        seed_bigg (dict): SEED compound-to-BiGG mapping.
+        proteomes_dir (Path | None): Optional directory of gene-ID mappings.
+        rename (bool): Whether to rename SEED IDs to BiGG IDs.
+        seed_rxn_bigg (dict | None): Optional SEED reaction-to-BiGG mapping.
+
+    Returns:
+        dict[str, int | bool]: Annotation counts and a ``failed`` status flag.
     """
     totals: dict[str, int | bool] = {
         "genes_ncbiprotein": 0,
@@ -580,24 +658,19 @@ def polish_models(
     threads: int = 1,
     force: bool = False,
 ) -> Path:
-    """Enrich all SBML models in a directory. Returns the output directory.
+    """Enrich annotations on every top-level SBML model in a directory.
 
-    Parameters
-    ----------
-    models_dir : Path
-        Directory containing .xml model files (searched recursively).
-    output_dir : Path
-        Directory to write enriched models (flat structure).
-    proteomes_dir : Path, optional
-        Directory containing ``*.gene_mapping.tsv`` files (one per strain).
-        If provided, Bakta-style gene IDs are resolved to NCBI accessions.
-    rename : bool
-        If True, also rewrite SEED-namespace primary IDs to BiGG IDs via
-        :func:`rename_to_bigg` after annotation enrichment. Opt-in.
-    threads: bool
-        Number of threads to use in parallel
-    force: bool
-        If True, overwrite any existing output.
+    Args:
+        models_dir (Path): Directory containing ``.xml`` model files.
+        output_dir (Path): Destination directory for enriched models.
+        proteomes_dir (Path | None): Directory containing per-strain
+            ``*.gene_mapping.tsv`` files.
+        rename (bool): Also rename SEED primary IDs to BiGG IDs when possible.
+        threads (int): Maximum number of models to process concurrently.
+        force (bool): Allow writing into an existing output directory.
+
+    Returns:
+        Path: Destination directory.
     """
     safe_init_output_dir(output_dir, force = force)
     xml_files = list(models_dir.glob("*.xml"))

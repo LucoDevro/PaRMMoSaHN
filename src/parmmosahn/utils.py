@@ -23,33 +23,63 @@ logger = logging.getLogger(__name__)
 
 
 class ToolExecutionError(Exception):
+    """Report a failure while invoking an external command-line tool."""
+
     pass
 
 class FolderExistsError(FileExistsError):
+    """Report that an output directory already exists when not having overwrite permission."""
+
     pass
 
 class SpecialHelpOrder(click.Group):
 
     def __init__(self, *args, **kwargs):
+        """Initialize a Click group with command-help priority tracking.
+
+        Args:
+            *args (tuple): Positional arguments forwarded to ``click.Group``.
+            **kwargs (dict): Keyword arguments forwarded to ``click.Group``.
+        """
         self.help_priorities = {}
         super().__init__(*args, **kwargs)
         
 
     def list_commands(self, ctx):
-        """reorder the list of commands when listing the help"""
+        """Return command names sorted by their configured help priority.
+
+        Args:
+            ctx (click.Context): Click context used to list the commands.
+
+        Returns:
+            Iterator[str]: Command names in display order.
+        """
         commands = super(SpecialHelpOrder, self).list_commands(ctx)
         return (c[1] for c in sorted(
             (self.help_priorities.get(command, 1), command)
             for command in commands))
 
     def command(self, *args, **kwargs):
-        """Behaves the same as `click.Group.command()` except capture
-        a priority for listing command names in help.
+        """Register a command and optionally set its help-listing priority.
+
+        Args:
+            *args (tuple): Positional arguments forwarded to
+                ``click.Group.command``.
+            **kwargs (dict): Command options; ``help_priority`` controls list
+                order.
+
+        Returns:
+            Callable: Click's command decorator.
         """
         help_priority = kwargs.pop('help_priority', 1)
         help_priorities = self.help_priorities
 
         def decorator(f):
+            """Register a callback and store its help priority.
+
+            Args:
+                f (Callable): Click command callback.
+            """
             cmd = super(SpecialHelpOrder, self).command(*args, **kwargs)(f)
             help_priorities[cmd.name] = help_priority
             return cmd
@@ -58,11 +88,26 @@ class SpecialHelpOrder(click.Group):
     
     
     def group(self, *args, **kwargs):
-        """Like click.Group.group(), but also accepts help_priority."""
+        """Register a command group with an optional help-listing priority.
+
+        Args:
+            *args (tuple): Positional arguments forwarded to
+                ``click.Group.group``.
+            **kwargs (dict): Group options; ``help_priority`` controls list
+                order.
+
+        Returns:
+            Callable: Click's group decorator.
+        """
         help_priority = kwargs.pop('help_priority', 1)
         help_priorities = self.help_priorities
 
         def decorator(f):
+            """Register a callback and store its help priority.
+
+            Args:
+                f (Callable): Click group callback.
+            """
             cmd = super(SpecialHelpOrder, self).group(*args, **kwargs)(f)
             help_priorities[cmd.name] = help_priority
             return cmd
@@ -79,7 +124,15 @@ FASTA_REGEX = re.compile('|'.join([f"{ext}$" for ext in FASTA_EXTENSIONS]))
 
 
 def partial_stem(path: Path, disallowed_extensions: list[str]) -> str:
-    """Removes any of the disallowed extensions from a filepath, leaving any other one intact."""
+    """Remove a matching trailing extension from a file name.
+
+    Args:
+        path (Path): File path whose name should be processed.
+        disallowed_extensions (list[str]): Extensions to strip when present.
+
+    Returns:
+        str: Filename without the matching trailing extension.
+    """
     pattern = re.compile('|'.join([f'{ext}$' for ext in disallowed_extensions]))
     return re.sub(pattern, '', path.name)
 
@@ -88,9 +141,19 @@ def atomic_write_text(path: Path, text: str | bytes) -> Path:
     """Write *text* to *path* atomically via a temp file.
 
     A crash or interrupt mid-write would otherwise leave a truncated file that
-    a resumed run could mistake for complete output. Writing to a sibling temp
-    file and copying it onto the target is atomic on POSIX, so the
-    final path is either the old content or the new content, never a partial.
+    a resumed run or external consumer could mistake for complete output.
+    Writing to a sibling temp file and copying it onto the target is atomic on POSIX, so the
+    final path is either the old content or the new content, never a partial one.
+
+    Args:
+        path (Path): Destination file path.
+        text (str | bytes): Content to write.
+
+    Returns:
+        Path: Destination path.
+
+    Raises:
+        OSError: If the temporary or destination file cannot be written.
     """
     if isinstance(text, str):
         text = text.encode()
@@ -119,6 +182,15 @@ def atomic_write_text(path: Path, text: str | bytes) -> Path:
         
         
 def safe_init_output_dir(output: Path | str, force: bool = False) -> None:
+    """Create an output directory, refusing an existing directory unless forced.
+
+    Args:
+        output (Path | str): Directory to create.
+        force (bool): Permit the directory to already exist.
+
+    Raises:
+        FolderExistsError: If the directory exists and ``force`` is false.
+    """
     output_path = Path(output)
     try:
         output_path.mkdir(parents=True, exist_ok=force)
@@ -131,6 +203,15 @@ def safe_init_output_dir(output: Path | str, force: bool = False) -> None:
         
         
 def safe_init_output_file(output_file: Path | str, force: bool = False) -> None:
+    """Prepare an output file's parent and reject an existing file unless forced.
+
+    Args:
+        output_file (Path | str): Destination file path.
+        force (bool): Permit the destination file to already exist.
+
+    Raises:
+        FileExistsError: If the destination is a file and ``force`` is false.
+    """
     output_file.parent.mkdir(parents=True, exist_ok=True)
     if output_file.is_file() and not force:
         raise FileExistsError(
@@ -142,16 +223,14 @@ def safe_init_output_file(output_file: Path | str, force: bool = False) -> None:
 
 def open_file(file: str | Path, mode: str = 'rt'):
     """
-    Open the appropriate file handle for a genome file.
-    
-    Automatically distinguishes between compressed and uncompressed files based on the file extension.
+    Open a plain or gzip-compressed file based on its suffix.
     
     Args:
-        file (str | Path): genome file to open
-        mode (str): file mode (text ('t'; default) or binary ('b'))
+        file (str | Path): File path to open.
+        mode (str): Mode passed to ``open`` or ``gzip.open``.
         
     Returns:
-        handle: A file handle to open the genome file
+        IO: Open file handle.
     """
     handler = gzip.open if '.gz' in Path(file).suffixes else open
         
@@ -162,7 +241,11 @@ def open_file(file: str | Path, mode: str = 'rt'):
         
         
 def get_default_threads() -> int:
-    """Default to 75 % of available CPU cores (minimum 1)."""
+    """Choose a default worker count equal to 75% of available CPU cores.
+
+    Returns:
+        int: At least one thread, or one if the CPU count is unavailable.
+    """
     cpus = os.cpu_count()
     return max(1, int(cpus * 0.75)) if cpus else 1
 
@@ -172,8 +255,12 @@ def get_system_resources() -> dict[str, Any]:
 
     Returns a dict with ``cpu_count``, ``total_ram_gb``, ``available_ram_gb``,
     ``platform``, and ``python_version``. Any field that cannot be probed is
-    omitted. Memory is read from ``/proc/meminfo`` on Linux; non-Linux hosts
+    omitted. Memory is read from ``/proc/meminfo`` on Linux. Non-Linux hosts
     will return without memory fields rather than failing.
+
+    Returns:
+        dict[str, Any]: Available host details, including platform and Python
+        version and, when detected, CPU and RAM information.
     """
     info: dict[str, Any] = {
         "platform": platform.platform(),
@@ -220,6 +307,20 @@ def run_command(
     it is killed and a ``ToolExecutionError`` is raised. ``None`` (the default)
     waits indefinitely. Pass a generous value for long external tools to guard
     against a wedged subprocess hanging the whole pipeline.
+
+    Args:
+        cmd (list[str]): Executable and its arguments.
+        stdout_file (Path | None): Optional file for standard output.
+        stderr_file (Path | None): Optional file for standard error.
+        timeout (float | None): Maximum runtime in seconds.
+
+    Returns:
+        str | None: Captured standard output when it is not redirected to a
+        file. Otherwise an empty string.
+
+    Raises:
+        ToolExecutionError: If the command times out, cannot be launched, or
+        exits unsuccessfully.
     """
     logger.debug(f"Running command: {' '.join(cmd)}")
 
@@ -231,7 +332,15 @@ def run_command(
     captured_stderr: deque[str] = deque(maxlen=1000)
 
     def stream_reader(pipe, file_stream, log_func, capture_list):
-        """Worker thread function to read streams without blocking."""
+        """Drain a subprocess stream and log or capture each non-empty line.
+
+        Args:
+            pipe (TextIO): Subprocess text stream to read.
+            file_stream (TextIO | None): Optional destination for raw output
+                lines.
+            log_func (Callable): Logger used when no file destination is set.
+            capture_list (list[str]): In-memory destination for logged lines.
+        """
         for line in pipe:
             clean_line = line.strip()
             if clean_line:
@@ -327,8 +436,20 @@ def run_command(
 
 
 def extract_proteome_from_gbff(gbff_path: Path, output_faa_path: Path) -> Path:
-    """
-    Extracts translated CDS features from a GenBank flat file into a FASTA file.
+    """Extract translated CDS features into a FASTA file.
+
+    Features without both ``protein_id`` and ``translation`` qualifiers are
+    skipped. An existing output file is left unchanged.
+
+    Args:
+        gbff_path (Path): Source GenBank file, compressed or uncompressed.
+        output_faa_path (Path): Destination FASTA file.
+
+    Returns:
+        Path: Destination FASTA path.
+
+    Raises:
+        Exception: Propagates parsing or file-writing errors.
     """
     if output_faa_path.exists():
         logger.warning(
@@ -373,8 +494,18 @@ def extract_proteome_from_gbff(gbff_path: Path, output_faa_path: Path) -> Path:
 def extract_gene_id_mapping(gbff_path: Path, output_tsv: Path) -> Path:
     """Build a protein_id → NCBI RefSeq accession mapping from a GenBank file.
 
-    Parses CDS features and extracts ``db_xref`` entries that start with
-    ``RefSeq:``.  Writes a two-column TSV (protein_id \\t refseq_accession).
+    Parses CDS features and extracts ``db_xref`` entries beginning with
+    ``RefSeq:``. Writes one ``protein_id`` and RefSeq accession pair per row.
+
+    Args:
+        gbff_path (Path): Source GenBank file, compressed or uncompressed.
+        output_tsv (Path): Destination TSV file.
+
+    Returns:
+        Path: Destination TSV path.
+
+    Raises:
+        Exception: Propagates parsing or file-writing errors.
     """
     try:
         mapping: dict[str, str] = {}
@@ -425,6 +556,10 @@ def check_bundled_data() -> dict[str, dict[str, Any]]:
     annotation step before crashing with ``FileNotFoundError``. Running
     ``parmmosahn doctor`` after install surfaces this before any
     pipeline work is done.
+
+    Returns:
+        dict[str, dict[str, Any]]: Status, size, row count, and path for each
+        required bundled lookup table.
     """
     required = (
         "mnxr_to_rhea.tsv",
@@ -473,7 +608,16 @@ def check_environment() -> dict[str, dict[str, str | bool | None]]:
     }
     
     def _extract_version(output: str) -> str:
-        """Return the first line that looks like a version string, else the first non-empty line."""
+        """Select a version-like line from command output.
+
+        Args:
+            output (str): Combined standard output and error from a version
+                command.
+
+        Returns:
+            str: First line containing a version pattern, first non-empty line,
+            or ``"unknown"``.
+        """
         lines = [l.strip() for l in output.splitlines() if l.strip()]
         # Prefer a line that contains a semver-like pattern (e.g. '2.2.6', 'v1.4.2')
         version_pattern = re.compile(r"\bv?\d+\.\d+")

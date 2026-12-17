@@ -64,11 +64,12 @@ def parse_chem_xref(path: Path) -> tuple[dict[str, str], dict[str, str], str | N
     MetaNetX lists canonical BiGG forms first in source order, so this
     matches the convention used by build_substrate_mapping.py.
 
-    Returns
-    -------
-    seed_to_mnx : {cpd00027: MNXM41}
-    mnx_to_bigg : {MNXM41: glc__D}
-    version     : MNXref version string from the file header, or None
+    Args:
+        path (Path): MetaNetX ``chem_xref.tsv`` source file.
+
+    Returns:
+        tuple: SEED-to-MNX mapping, MNX-to-BiGG mapping, and file version
+        string (or ``None`` if the header has no version).
     """
     seed_to_mnx: dict[str, str] = {}
     mnx_to_bigg: dict[str, str] = {}
@@ -100,7 +101,16 @@ def build_mapping(
     mnx_to_bigg: dict[str, str],
     overrides: dict[str, str],
 ) -> dict[str, str]:
-    """Chain SEED -> MNX -> BiGG, applying overrides last (overrides win)."""
+    """Build the SEED-to-BiGG mapping and apply manual overrides.
+
+    Args:
+        seed_to_mnx (dict[str, str]): SEED compound to MetaNetX ID mapping.
+        mnx_to_bigg (dict[str, str]): MetaNetX ID to BiGG metabolite mapping.
+        overrides (dict[str, str]): Manual SEED-to-BiGG values taking priority.
+
+    Returns:
+        dict[str, str]: Combined mapping, with overrides applied last.
+    """
     result: dict[str, str] = {}
     for cpd, mnx in seed_to_mnx.items():
         bigg = mnx_to_bigg.get(mnx)
@@ -112,7 +122,12 @@ def build_mapping(
 
 
 def write_tsv(mapping: dict[str, str], output: Path) -> None:
-    """Write the two-column TSV in deterministic (sorted) order."""
+    """Write a sorted, two-column SEED-to-BiGG mapping file.
+
+    Args:
+        mapping (dict[str, str]): SEED compound to BiGG metabolite mapping.
+        output (Path): Destination TSV path.
+    """
     output.parent.mkdir(parents=True, exist_ok=True)
     with open(output, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("seed_cpd_id\tbigg_met_id\n")
@@ -121,6 +136,15 @@ def write_tsv(mapping: dict[str, str], output: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Parse CLI arguments, build the mapping, and write its TSV output.
+
+    Args:
+        argv (list[str] | None): Optional command-line arguments; defaults to
+            ``sys.argv``.
+
+    Returns:
+        int: Exit status, with ``2`` when the input file is missing.
+    """
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument(
         "--chem-xref",

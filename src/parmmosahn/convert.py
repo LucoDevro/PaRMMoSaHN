@@ -17,15 +17,14 @@ def _convert_one_model(
         output_dir: Path,
         ) -> bool:
     """
-    Convert one SBML model into several formats and gather them in one 
-    centralised results folder.
+    Convert one SBML model to SBML, JSON, and MATLAB output files.
     
     Args:
-        xml: Path to the .xml model to be converted.
-        output_dir: Destination directory for the final output.
+        xml (Path): Source SBML model.
+        output_dir (Path): Directory for the converted files.
 
     Returns:
-        Boolean indicating a successful conversion.
+        bool: ``True`` if all output files were written, otherwise ``False``.
     """
     strain_name = xml.stem
     logger.debug(f"Processing final model: {strain_name}")
@@ -56,15 +55,20 @@ def _convert_one_model(
 def convert_models(model_dir: str | Path, output_dir: str | Path, threads: int = 1,
                    force: bool = False) -> Path:
     """
-    Copies final SBML models into a centralized output directory and
-    converts them into JSON and MATLAB formats for broad compatibility.
+    Copy each source SBML model into a central output directory and export JSON and
+    MATLAB representations alongside it.
 
     Args:
-        model_dir: Directory containing the final annotated .xml models.
-        output_dir: Destination directory for the final outputs.
+        model_dir (str | Path): Directory containing source ``.xml`` models.
+        output_dir (str | Path): Destination directory for all output formats.
+        threads (int): Number of threads to allocate.
+        force (bool): Allow writing into an existing output directory.
 
     Returns:
-        Path to the final output directory.
+        Path: Resolved destination directory.
+
+    Raises:
+        FileNotFoundError: If ``model_dir`` does not exist.
     """
     model_dir = Path(model_dir).resolve()
     output_dir = Path(output_dir).resolve()

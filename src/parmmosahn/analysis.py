@@ -1,11 +1,3 @@
-"""
-Optional analysis extensions for PaRMMoSaHN models.
-
-Provides comparative FBA summaries, auxotrophy screening, and reaction
-presence/absence heatmaps.  All functions work on directories of SBML models
-produced by the main pipeline and write plain TSV files.
-"""
-
 import logging
 import polars as pl
 from pathlib import Path
@@ -38,16 +30,16 @@ logger = logging.getLogger(__name__)
 
 
 def _load_models(models_dir: Path) -> Iterator[tuple[str, Model]]:
-    """Yield ``(name, model)`` for each SBML model in *models_dir*, one at a time.
+    """Load top-level SBML models one at a time as an iterator.
 
-    Streaming (rather than returning a list) keeps memory flat: a 1000-model
-    cohort is never held in RAM all at once. Subdirectories are searched, and
-    models that fail to parse are logged and skipped. Raises ``FileNotFoundError``
-    if the directory contains no ``.xml`` files.
+    Models that fail to parse are logged and skipped. Raises
+    ``FileNotFoundError`` if the directory contains no top-level ``.xml`` files.
 
-    Because this is a generator, callers must iterate exactly once and keep only
-    the cheap per-model summary they need (reaction-ID sets, growth rates, ...)
-    rather than retaining the ``Model`` objects.
+    Args:
+        models_dir (Path): Directory containing SBML model files.
+
+    Yields:
+        tuple[str, Model]: File stem and parsed model.
     """
     xml_files = sorted(models_dir.glob("*.xml"))
     if not xml_files:
@@ -65,9 +57,16 @@ def _load_models(models_dir: Path) -> Iterator[tuple[str, Model]]:
 def _safe_optimize(model: Model, slim: bool = False) -> Optional[Solution | float]:
     """Optimise *model*, returning the solution or ``None`` on failure.
 
-    A solver error on a single pathological model must not abort a whole-cohort
-    sweep, so the exception is caught, logged, and reported as ``None`` for the
+    A solver error on a single failed model must not abort a multi-model run,
+    so the exception is caught, logged, and reported as ``None`` for the
     caller to record as an error row.
+
+    Args:
+        model (Model): Model to optimize.
+        slim (bool): Return only the objective value when true.
+
+    Returns:
+        Solution | float | None: Optimization result, or ``None`` on failure.
     """
     try:
         model.solver.configuration.verbosity = 0 # suppress solver logs
@@ -79,6 +78,22 @@ def _safe_optimize(model: Model, slim: bool = False) -> Optional[Solution | floa
     
     
 def _find_exchange_rxn(model: Model, compound: str | Metabolite) -> Reaction:
+    """Find an exchange reaction containing a compound.
+
+    String inputs are matched as substrings of metabolite IDs. Metabolite
+    objects are matched by exact membership.
+
+    Args:
+        model (Model): Model containing the exchange reactions.
+        compound (str | Metabolite): Compound identifier or metabolite object.
+
+    Returns:
+        Reaction: First matching exchange reaction.
+
+    Raises:
+        ValueError: If ``compound`` is neither a string nor a metabolite.
+        ToolExecutionError: If no matching exchange reaction exists.
+    """
     if isinstance(compound, str):
         exchange_reaction_metabolites = {rxn: (m.id for m in rxn.metabolites)
                                          for rxn in model.exchanges}
@@ -103,7 +118,15 @@ def _find_exchange_rxn(model: Model, compound: str | Metabolite) -> Reaction:
 
 
 def _apply_medium_csv(model: Model, medium_path: Path) -> None:
-    """Override a model's medium from a two-column CSV (exchange_id, flux)."""
+    """Replace a model's medium using a CSV with ``compounds`` and ``maxFlux``.
+
+    Compounds without a matching exchange reaction are omitted and reported
+    in a warning.
+
+    Args:
+        model (Model): Model whose medium is replaced.
+        medium_path (Path): CSV file containing compound names and flux limits.
+    """
     df = pl.read_csv(medium_path, has_header = True)
     medium: dict[str, float] = {}
     missing = []
@@ -141,26 +164,21 @@ def fba_summary(
     threads: int = 1,
     force: bool = False,
 ) -> Path:
-    """Run FBA on every model and write a comparative TSV.
+    """Run FBA for each model and write a general summary and an exchange
+    flux table for each model.
 
-    Columns: strain, status, growth_rate, num_active_exchanges, active_exchanges.
+    Args:
+        models_dir (Path): Directory containing top-level SBML ``.xml`` files.
+        output_path (Path): Base path used for summary and flux outputs.
+        medium_path (Path | None): Optional medium CSV used to override each
+            model's medium.
+        min_flux (float): Absolute flux threshold for reporting active exchanges.
+        threads (int): Number of threads to allocate.
+        force (bool): Allow overwriting existing output files.
 
-    Parameters
-    ----------
-    models_dir:
-        Directory containing SBML ``.xml`` files (may include subdirs).
-    output_path:
-        Path for the output TSV file.
-    medium_path:
-        Optional medium CSV to override each model's medium.
-    minimum_flux:
-        Fluxes with a flux value below this threshold will not be reported.
-    force:
-        Boolean flag to overwrite any existing output.
-
-    Returns
-    -------
-    Path to the written TSV.
+    Returns:
+        Path: The supplied ``output_path`` (the summary is stored at its
+        ``.summary`` sibling).
     """
     safe_init_output_file(output_path, force = force)
     summary_path = output_path.with_suffix('.summary')
@@ -174,6 +192,18 @@ def fba_summary(
                     medium_path: Path | None = None,
                     min_flux: float = 1e-8,
                     ) -> list[str]:
+        """Calculate one model's growth and write its active exchange fluxes.
+
+        Args:
+            model (Model): Model to optimize.
+            name (str): Model label used for output files.
+            output_path (Path): Base path for per-model flux output.
+            medium_path (Path | None): Optional medium CSV.
+            min_flux (float): Minimum absolute flux to report.
+
+        Returns:
+            list[str]: Summary row for the model.
+        """
         rows = []
         flux_header = 'exchange\tflux'
         
@@ -194,7 +224,7 @@ def fba_summary(
         if status == "optimal":
             for rxn in model.exchanges:
                 flux = sol.fluxes.get(rxn.id, 0.0)
-                if abs(flux) > min_flux:
+                if abs(flux) >= min_flux:
                     active.append(f"{rxn.id}\t{flux:.4f}")
         active.sort()
         
@@ -237,33 +267,25 @@ def auxotrophy_screen(
     models_dir: Path,
     output_path: Path,
     medium_path: Path | None = None,
-    threshold: float = 1e-3,
     threads: int = 1,
     force: bool = False,
 ) -> Path:
-    """Systematically knock out each medium component and check growth.
+    """Measure model growth after removing each supplied medium component.
 
-    Produces a TSV matrix: rows = medium components, columns = strains,
-    values = growth rate with that component removed.  A value near zero
-    indicates a predicted auxotrophy.
+    Writes a TSV matrix with strains as columns and medium components as rows,
+    plus a wild-type baseline row. Values are growth rates after each
+    single-component knockout.
 
-    Parameters
-    ----------
-    models_dir:
-        Directory containing SBML ``.xml`` files.
-    output_path:
-        Path for the output TSV file.
-    medium_path:
-        Optional medium CSV to override each model's medium.
-    threshold:
-        Growth rate below this is reported as auxotrophic (for the summary
-        column only; the raw rates are always written).
-    force:
-        Boolean flag to overwrite any existing output.
+    Args:
+        models_dir (Path): Directory containing top-level SBML ``.xml`` files.
+        output_path (Path): Destination TSV file.
+        medium_path (Path | None): Optional CSV used to replace each model's
+            medium.
+        threads (int): Number of threads to allocate for concurrent processing.
+        force (bool): Allow overwriting the output file.
 
-    Returns
-    -------
-    Path to the written TSV.
+    Returns:
+        Path: Path to the TSV file.
     """
     safe_init_output_file(output_path, force = force)
     
@@ -271,6 +293,16 @@ def auxotrophy_screen(
                                 name: str,
                                 medium_path: Path | None = None,
                                 ) -> dict:
+        """Compute wild-type and single-medium-component knockout growth.
+
+        Args:
+            model (Model): Model to test.
+            name (str): Model label used in log messages.
+            medium_path (Path | None): Optional medium CSV.
+
+        Returns:
+            dict: Wild-type growth and component-to-knockout-growth values.
+        """
         if medium_path:
             _apply_medium_csv(model, medium_path)
         med = dict(model.medium)
@@ -336,29 +368,22 @@ def auxotrophy_screen(
 # 3. Reaction Presence/Absence Heatmap
 # ---------------------------------------------------------------------------
 
-# TODO: rework efficiency (I see two matrix builds)
 def analyse_pa(
     models_dir: Path,
     output_path: Path,
     plot: Path | None = None,
     force: bool = False,
 ) -> Path:
-    """Build a reaction presence/absence matrix across strains.
+    """Write a reaction presence/absence matrix and optionally generate a heatmap.
 
-    Parameters
-    ----------
-    models_dir:
-        Directory containing SBML ``.xml`` files.
-    output_path:
-        Path for the output TSV file (the matrix).
-    plot:
-        Optional clustered heatmap output path.
-    force:
-        Boolean flag to overwrite any existing output.
+    Args:
+        models_dir (Path): Directory containing top-level SBML ``.xml`` files.
+        output_path (Path): Destination TSV file for the matrix.
+        plot (Path | None): Optional destination for a clustered heatmap.
+        force (bool): Allow overwriting existing output files.
 
-    Returns
-    -------
-    Path to the written TSV.
+    Returns:
+        Path: Path to the presence/absence TSV.
     """
     safe_init_output_file(output_path, force = force)
 
@@ -397,7 +422,16 @@ def _plot_heatmap(
     pa_tsv: Path,
     force: bool = False,
 ) -> Path:
-    """Render a clustered heatmap from the reaction matrix."""
+    """Render and save a clustered heatmap from a presence/absence TSV.
+
+    Args:
+        plot_path (Path): Destination image path.
+        pa_tsv (Path): Presence/absence matrix in tab-separated format.
+        force (bool): Allow overwriting an existing image.
+
+    Returns:
+        Path: Destination image path.
+    """
     safe_init_output_file(plot_path, force = force)
 
     # Read P/A matrix from disk
@@ -449,27 +483,24 @@ def analyse_panreactome(
     threads: int = 1,
     force: bool = False,
 ) -> Path:
-    """Characterize the pan-reactome across all strain models.
+    """Classify panreactome reactions and write summary statistics.
 
-    Parameters
-    ----------
-    models_dir:
-        Directory containing SBML ``.xml`` files.
-    output_path:
-        Path for the main output TSV file.
-    core_threshold:
-        A reaction is *core* if it occurs in strictly more than this fraction
-        of strains. Default ``0.99`` (present in >99% of strains),
-    cloud_threshold:
-        A reaction is *unique* (cloud) if it occurs in strictly fewer than this
-        fraction of strains. Default ``0.05`` (<5%). An occurrence between the two
-        thresholds is *accessory* (5-99%).
-    force:
-        Overwrite any existing output.
+    Reactions above ``core_threshold`` are core, those below
+    ``cloud_threshold`` are unique, and the remainder are accessory. A second
+    ``*_summary.tsv`` file is written next to the main classification table.
 
-    Returns
-    -------
-    Path to the main reaction classification TSV.
+    Args:
+        models_dir (Path): Directory containing top-level SBML ``.xml`` files.
+        output_path (Path): Destination for reaction classifications.
+        core_threshold (float): Strict minimum occurrence fraction for core
+            reactions.
+        cloud_threshold (float): Strict maximum occurrence fraction for unique
+            reactions.
+        threads (int): Number of threads to allocate.
+        force (bool): Allow overwriting existing output files.
+
+    Returns:
+        Path: Main reaction classification TSV path.
     """
     summary_path = output_path.with_name(f"{output_path.stem}_summary.tsv")
 
@@ -497,6 +528,16 @@ def analyse_panreactome(
     cloud_cut = cloud_threshold * n_strains
     
     def _assign_partition(rxn: str, core_cut: float, cloud_cut: float) -> dict:
+        """Count a reaction's occurrence and assign its partition.
+
+        Args:
+            rxn (str): Reaction identifier.
+            core_cut (float): Minimum count required for the core partition.
+            cloud_cut (float): Maximum count for the unique partition.
+
+        Returns:
+            dict: Occurrence count, fraction, and partition label.
+        """
         present_in = [s for s in strain_names if rxn in rxn_sets[s]]
         count = len(present_in)
         if count > core_cut:
@@ -579,24 +620,19 @@ def jaccard_similarity(
     threads: int = 1,
     force: bool = False,
     ) -> Path:
-    """
-    Make a pairwise Jaccard similarity analysis of all reactomes.
-        
-    Parameters
-    ----------
-    models_dir:
-        Directory containing SBML ``.xml`` files.
-    output_path:
-        Path for the main pariwise Jaccard matrix as a TSV file.
-    plot_path:
-        If provided, save a dendrogram showing strain clustering by
-        metabolic similarity at that path.
-    force:
-        Overwrite any existing output.
+    """Calculate pairwise Jaccard similarities between model reaction sets.
 
-    Returns
-    -------
-    Path to the Jaccard similarity matrix TSV.
+    Optionally render a dendrogram from the resulting similarity matrix.
+
+    Args:
+        models_dir (Path): Directory containing top-level SBML ``.xml`` files.
+        output_path (Path): Destination TSV path for the similarity matrix.
+        plot_path (Path | None): Optional dendrogram image destination path.
+        threads (int): Number of threads to allocate.
+        force (bool): Allow overwriting existing output files.
+
+    Returns:
+        Path: Similarity matrix TSV path.
     """
     safe_init_output_file(output_path, force = force)
 
@@ -615,7 +651,15 @@ def jaccard_similarity(
         raise FileNotFoundError(f"No usable models found in {models_dir}")
 
     # --- Jaccard similarity matrix ---
-    def _jaccard_from_pair(pair: tuple[set, set]) -> int:
+    def _jaccard_from_pair(pair: tuple[str, str]) -> float:
+        """Calculate Jaccard similarity for a pair of strain names.
+
+        Args:
+            pair (tuple[str, str]): Names of the two strains to compare.
+
+        Returns:
+            float: Shared reaction fraction, or zero when both sets are empty.
+        """
         s1, s2 = pair
         intersection = len(rxn_sets[s1] & rxn_sets[s2])
         union = len(rxn_sets[s1] | rxn_sets[s2])
@@ -655,6 +699,14 @@ def _plot_dendrogram(
 
     Reads the pairwise Jaccard matrix already written to *jaccard_tsv* rather
     than recomputing all O(N^2) set intersections a second time.
+
+    Args:
+        plot_path (Path): Destination image path.
+        jaccard_tsv (Path): Pairwise similarity matrix.
+        force (bool): Allow overwriting an existing image.
+
+    Returns:
+        Path: Destination image path.
     """
     safe_init_output_file(plot_path, force = force)
     
@@ -697,26 +749,23 @@ def gene_essentiality(
 ) -> Path:
     """Predict essential genes via single-gene deletion FBA.
 
-    Parameters
-    ----------
-    models_dir:
-        Directory containing SBML ``.xml`` files.
-    output_path:
-        Path for the output TSV file.
-    medium_path:
-        Optional CSV to override each model's medium.
-    essential_fraction:
-        Relative cutoff: a knockout whose growth falls below this fraction of
-        the wild-type optimum is called essential. Defaults to ``1e-2`` (1 %).
-    min_wt_growth:
-        Absolute viability threshold: strains whose wild-type optimum is below this
-        flux are skipped (the model cannot grow, so essentiality is undefined).
-    force:
-        Boolean flag to overwrite any existing output.
+    A gene is classified as essential when the knockout growth rate is below the
+    specified fraction of the wild-type growth rate. Strains below the wild-type
+    viability threshold are omitted.
 
-    Returns
-    -------
-    Path to the written TSV.
+    Args:
+        models_dir (Path): Directory containing top-level SBML ``.xml`` files.
+        output_path (Path): Destination TSV file.
+        medium_path (Path | None): Optional medium CSV used to override each model's
+            medium.
+        essential_fraction (float): Maximum knockout-to-wild-type growth ratio
+            for considering a gene essential.
+        min_wt_growth (float): Minimum wild-type growth required for analysis.
+        threads (int): Number of threads to allocate for concurrent processing.
+        force (bool): Allow overwriting an existing output file.
+
+    Returns:
+        Path: Path to the TSV file.
     """
     safe_init_output_file(output_path, force = force)
     
@@ -726,6 +775,18 @@ def gene_essentiality(
                                            min_wt_growth: int = 1e-3,
                                            essential_fraction: int = 1e-2,
                                            ) -> list[str]:
+        """Run single-gene deletion analysis for one model.
+
+        Args:
+            model (Model): Model to analyze.
+            name (str): Model label used in output rows.
+            medium_path (Path | None): Optional medium CSV.
+            min_wt_growth (float): Minimum wild-type growth for analysis.
+            essential_fraction (float): Relative growth threshold for essentiality.
+
+        Returns:
+            list[str]: TSV rows for tested genes, or an empty list if skipped.
+        """
         if medium_path:
             _apply_medium_csv(model, medium_path)
 
@@ -791,10 +852,13 @@ def gene_essentiality(
 
 
 def _classify_dead_end(model) -> set:
-    """Classify metabolites by their dead-end status.
-    
-    A metabolite is a dead-end if it can only be produced or consumed.
-    This is determined using helper functions from the MEMOTE suite.
+    """Collect metabolites reported as dead ends or orphans by MEMOTE.
+
+    Args:
+        model (Model): Model to inspect.
+
+    Returns:
+        set: Metabolites classified as dead ends or orphans.
     """
     dead_ends = find_deadends(model)
     orphans = find_orphans(model)
@@ -808,15 +872,23 @@ def find_dead_ends(
     threads: int = 1,
     force: bool = False,
 ) -> Path:
-    """Report dead-end metabolites + unambiguously-blocked reactions per model.
+    """Write per-model counts and fractions of dead-end metabolites.
 
-    Output columns:
+    The current TSV contains ``strain``, ``total_metabolites``,
+    ``dead_end_metabolites``, and ``dead_end_fraction`` columns.
 
-    ``strain, total_metabolites, dead_end_metabolites, dead_end_fraction,
-    total_reactions, reactions_all_dead_end, prunable_fraction,
-    growth_rate_baseline, fba_status``
+    Args:
+        models_dir (Path): Directory containing top-level SBML ``.xml`` files.
+        output_path (Path): Destination TSV file.
+        threads (int): Number of threads to allocate for concurrent processing.
+        force (bool): Allow overwriting an existing output file.
 
-    Returns the path to the written TSV.
+    Returns:
+        Path: Path to the TSV file.
+
+    Note:
+        PaRMMoSaHN considers groups both the dead-end metabolites and orphan
+        metabolites as identified by MEMOTE, as dead-end metabolites.
     """
     safe_init_output_file(output_path, force = force)
     
@@ -837,6 +909,15 @@ def find_dead_ends(
     cobra_logger.setLevel(logging.WARNING)
     
     def _do_one_dead_ends_analysis(model: Model, name: str) -> str:
+        """Count dead-end metabolites in one model.
+
+        Args:
+            model (Model): Model to inspect.
+            name (str): Model label used in the TSV row.
+
+        Returns:
+            str: Tab-separated per-model count row.
+        """
         dead_ends = _classify_dead_end(model)
 
         n_total = len(model.metabolites)

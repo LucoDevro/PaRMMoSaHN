@@ -37,8 +37,14 @@ logger = logging.getLogger(__name__)
 
 
 def init_curation_table(output_excel: Path, force: bool = False) -> None:
-    """
-    Write an empty PaRMMoSaHN curation DB.
+    """Create an empty PaRMMoSaHN curation workbook.
+
+    The workbook contains sheets for duplicate reactions, curated imbalances,
+    and imbalances intentionally left unchanged.
+
+    Args:
+        output_excel (Path): Destination workbook.
+        force (bool): Allow overwriting an existing workbook.
     """
     safe_init_output_file(output_excel, force = force)
     
@@ -79,7 +85,18 @@ def init_curation_table(output_excel: Path, force: bool = False) -> None:
 def _run_memote_snapshot_inprocess(
     model_path: Path, output_json: Path, output_html: Path
 ) -> None:
-    """Run memote snapshot in the current process (high memory usage)."""
+    """Run MEMOTE checks and atomically write JSON and HTML snapshots.
+
+    Intended to run in a spawned child process to isolate MEMOTE's memory use.
+
+    Args:
+        model_path (Path): SBML model to validate and test.
+        output_json (Path): Destination for the JSON report.
+        output_html (Path): Destination for the HTML report.
+
+    Raises:
+        ToolExecutionError: If MEMOTE cannot load the model.
+    """
     output_html.parent.mkdir(parents=True, exist_ok=True)
     output_json.parent.mkdir(parents=True, exist_ok=True)
 
@@ -131,13 +148,19 @@ def run_memote_snapshot(
     output_html: Path,
     timeout: int = 900,
 ) -> bool:
-    """
-    Runs memote report snapshot on a single model.
+    """Generate a MEMOTE HTML and JSON snapshot for one model in a child process.
 
-    Parameters
-    ----------
-    timeout : int
-        Maximum seconds to wait for memote per model (default: 900 = 15 min).
+    The child process is terminated if it exceeds the timeout; failed or timed
+    out snapshots are removed.
+
+    Args:
+        model_path (Path): SBML model to evaluate.
+        output_json (Path): Destination for the JSON report.
+        output_html (Path): Destination for the HTML report.
+        timeout (int): Maximum run time in seconds.
+
+    Returns:
+        bool: Whether MEMOTE completed successfully.
     """
     logger.debug(f"Making a MEMOTE snapshot for {model_path.name}...")
 
@@ -200,6 +223,10 @@ def _cleanup_partial_outputs(output_json: Path, output_html: Path) -> None:
     ``_run_memote_snapshot_inprocess`` writes atomically (``.tmp`` then
     ``replace``), so a kill never produces a corrupt final file; it can only
     leave an orphan ``.tmp``. Removing it keeps the output dir clean.
+
+    Args:
+        output_json (Path): JSON report path whose temporary file is removed.
+        output_html (Path): HTML report path whose temporary file is removed.
     """
     for path in (output_json, output_html):
         tmp = path.with_suffix(path.suffix + ".tmp")
@@ -213,8 +240,15 @@ def _excel_safe_df(df: "pl.DataFrame") -> "pl.DataFrame":
     """Prefix any string cell beginning with ``= + - @`` with a quote.
 
     Spreadsheet apps interpret such a leading character as a formula when the
-    curation template is opened; the leading quote forces literal text (a
+    curation template is opened: the leading quote forces literal text (a
     CSV/XLSX-injection guard). Non-string columns are left untouched.
+
+    Args:
+        df (pl.DataFrame): DataFrame to sanitize.
+
+    Returns:
+        pl.DataFrame: Sanitized DataFrame, or the original if it has no string
+        columns.
     """
     leading = ("=", "+", "-", "@")
     str_cols = [c for c in df.columns if df.schema[c] == pl.Utf8]
@@ -234,14 +268,29 @@ def _excel_safe_df(df: "pl.DataFrame") -> "pl.DataFrame":
 def extract_memote_problems(
     report_dir: Path, model_dir: Path, output_excel: Path
 ) -> None:
-    """
-    Parses memote JSON reports to find imbalances and duplicates.
-    Writes a PaRMMoSaHN curation DB format with the identified problems.
+    """Create a curation workbook from MEMOTE JSON reports.
+
+    The workbook contains a sheet for duplicate-reaction pairs, one for
+    charge- or mass-imbalanced reactions, and an initialised one for
+    ignored imbalances.
+
+    Args:
+        report_dir (Path): Directory containing MEMOTE JSON reports.
+        model_dir (Path): Directory containing the corresponding SBML models.
+        output_excel (Path): Destination workbook.
     """
     logger.debug("Extracting problem balances and duplicates from memote reports...")
     output_excel.parent.mkdir(parents=True, exist_ok=True)
 
     def read_test_results(test_key: str) -> dict:
+        """Find the first model report containing each result for a test.
+
+        Args:
+            test_key (str): MEMOTE test key in the report's ``tests`` mapping.
+
+        Returns:
+            dict: Result identifier mapped to the first report's model name.
+        """
         rxns = set()
         first_encountered = {}
         for report_file in report_dir.glob("*.json"):
@@ -280,6 +329,14 @@ def extract_memote_problems(
     # re-reads for a hard memory ceiling.
     @functools.lru_cache(maxsize=16)
     def get_cached_model(model_name: str):
+        """Load and cache a model from either supported directory layout.
+
+        Args:
+            model_name (str): Model file stem.
+
+        Returns:
+            Model | None: Parsed model, or ``None`` if its file is missing.
+        """
         # Check the new subfolder architecture, then fall back to a flat layout.
         model_path = model_dir / model_name / f"{model_name}.xml"
         if not model_path.exists():
@@ -290,6 +347,12 @@ def extract_memote_problems(
         return None
 
     def get_duplicates_df() -> pl.DataFrame:
+        """Build workbook rows for duplicate reaction pairs.
+
+        Returns:
+            pl.DataFrame: Rows with reaction identifiers, names, equations,
+            bounds, and an empty decision field.
+        """
         df_rows = []
         # Anchor on the SEED reaction id (``rxn`` + its full numeric block) rather
         # than the first 5-digit run anywhere in the id: the latter mis-parses
@@ -346,6 +409,12 @@ def extract_memote_problems(
         return pl.DataFrame(df_rows)
 
     def get_imbalance_df() -> pl.DataFrame:
+        """Build workbook rows for mass- or charge-imbalanced reactions.
+
+        Returns:
+            pl.DataFrame: Reaction details and an empty formula-correction
+            field.
+        """
         df_rows = []
         combined = [(r, m, "charge") for r, m in first_encounter_charge.items()] + [
             (r, m, "mass") for r, m in first_encounter_mass.items()
@@ -413,7 +482,18 @@ def extract_memote_problems(
         
         
 def evaluate_models(models, output, workers, force) -> int:
-    """Run memote evaluation on a directory of SBML models."""
+    """Generate MEMOTE snapshots for all top-level SBML models in a directory.
+
+    Args:
+        models (str | Path): Directory containing ``.xml`` model files.
+        output (str | Path): Directory for HTML and JSON reports.
+        workers (int): Maximum number of models to be evaluated concurrently.
+        force (bool): Allow writing into an existing output directory.
+
+    Returns:
+        int | None: Number of models whose snapshots failed, or ``None`` when
+        no input models are found.
+    """
     models_path = Path(models)
     output_path = Path(output)
     
@@ -492,7 +572,11 @@ def _apply_duplicate_decisions(
       1: Keep ID 1, drop ID 2
       2: Keep ID 2, drop ID 1
       3: Keep both (do nothing)
-      blank: Skip and continue
+      blank: Warn and skip
+
+    Args:
+        model (Model): Model whose reactions may be removed.
+        df_dupl (pl.DataFrame): Rows from the ``duplicate_reactions`` worksheet.
 
     Returns:
         Number of reactions removed.
@@ -509,19 +593,20 @@ def _apply_duplicate_decisions(
         decision_str = str(decision).strip()
         to_drop: list = []
 
-        if decision_str == "0":
-            to_drop = [id1, id2]
-        elif decision_str == "1":
-            to_drop = [id2]
-        elif decision_str == "2":
-            to_drop = [id1]
-        elif decision_str == "3":
-            continue
-        else:
-            logger.warning(
-                f"Unknown decision '{decision_str}' for pair {id1}/{id2}. Skipping."
-            )
-            continue
+        match decision_str
+            case "0":
+                to_drop = [id1, id2]
+            case "1":
+                to_drop = [id2]
+            case "2":
+                to_drop = [id1]
+            case "3":
+                continue
+            case _:
+                logger.warning(
+                    f"Unknown decision '{decision_str}' for pair {id1}/{id2}. Skipping."
+                )
+                continue
 
         with warnings.catch_warnings():
             warnings.filterwarnings(
@@ -545,12 +630,16 @@ def _apply_formula_fixes(
 ) -> int:
     """Apply stoichiometric formula corrections from the curated_imbalances sheet.
 
-    When *stats* is given, each row's hit count is accumulated under
-    ``curated_imbalances`` keyed by ``reaction_id`` so the orchestrator can
-    surface DB rows that fired on zero strains (i.e. stale corrections).
+    Rows with missing reaction IDs or formulas, or reactions absent from the
+    model, are ignored. Invalid formula corrections are logged and skipped.
+
+    Args:
+        model (Model): Model to update in place.
+        df_cur (pl.DataFrame): Rows from the ``curated_imbalances`` worksheet.
+        model_name (str): Model label used in warning messages.
 
     Returns:
-        Number of reactions updated.
+        int: Number of reactions whose formula was updated.
     """
     changes_made = 0
     for row in df_cur.iter_rows(named=True):
@@ -581,14 +670,20 @@ def apply_curations(
     output_dir: Path,
     force: bool = False,
 ) -> Path | None:
-    """Read the curation database and apply all fixes to a specific strain model.
+    """Apply duplicate-reaction decisions and formula fixes to model files.
 
-    Orchestrates duplicate-reaction decisions and formula corrections.
+    Each input model is read, curated, and written to ``output_dir``. A model
+    load or curation-database read failure is logged and returns ``None``.
 
-    Skip-existing: if the output already exists it is returned untouched so a
-    resumed run does not re-curate. The output is written atomically, so an
-    existing file is always complete (never a truncated partial). To re-apply an
-    updated curation database, clear the output directory first.
+    Args:
+        models_dir (Path): Directory containing source SBML models.
+        curation_db_path (Path): Excel workbook with curation decisions.
+        output_dir (Path): Destination directory for curated models.
+        force (bool): Allow writing into an existing output directory.
+
+    Returns:
+        Path | None: Output directory on success, or ``None`` if a model or
+        workbook could not be read.
     """
     safe_init_output_dir(output_dir, force = force)
     
