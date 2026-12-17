@@ -28,7 +28,7 @@ class ToolExecutionError(Exception):
     pass
 
 class FolderExistsError(FileExistsError):
-    """Report that an output directory already exists without overwrite permission."""
+    """Report that an output directory already exists when not having overwrite permission."""
 
     pass
 
@@ -131,7 +131,7 @@ def partial_stem(path: Path, disallowed_extensions: list[str]) -> str:
         disallowed_extensions (list[str]): Extensions to strip when present.
 
     Returns:
-        str: File name without the first matching trailing extension.
+        str: Filename without the matching trailing extension.
     """
     pattern = re.compile('|'.join([f'{ext}$' for ext in disallowed_extensions]))
     return re.sub(pattern, '', path.name)
@@ -141,9 +141,9 @@ def atomic_write_text(path: Path, text: str | bytes) -> Path:
     """Write *text* to *path* atomically via a temp file.
 
     A crash or interrupt mid-write would otherwise leave a truncated file that
-    a resumed run could mistake for complete output. Writing to a sibling temp
-    file and copying it onto the target is atomic on POSIX, so the
-    final path is either the old content or the new content, never a partial.
+    a resumed run or external consumer could mistake for complete output.
+    Writing to a sibling temp file and copying it onto the target is atomic on POSIX, so the
+    final path is either the old content or the new content, never a partial one.
 
     Args:
         path (Path): Destination file path.
@@ -255,7 +255,7 @@ def get_system_resources() -> dict[str, Any]:
 
     Returns a dict with ``cpu_count``, ``total_ram_gb``, ``available_ram_gb``,
     ``platform``, and ``python_version``. Any field that cannot be probed is
-    omitted. Memory is read from ``/proc/meminfo`` on Linux; non-Linux hosts
+    omitted. Memory is read from ``/proc/meminfo`` on Linux. Non-Linux hosts
     will return without memory fields rather than failing.
 
     Returns:
@@ -312,11 +312,11 @@ def run_command(
         cmd (list[str]): Executable and its arguments.
         stdout_file (Path | None): Optional file for standard output.
         stderr_file (Path | None): Optional file for standard error.
-        timeout (float | None): Maximum run time in seconds.
+        timeout (float | None): Maximum runtime in seconds.
 
     Returns:
         str | None: Captured standard output when it is not redirected to a
-        file; otherwise an empty string.
+        file. Otherwise an empty string.
 
     Raises:
         ToolExecutionError: If the command times out, cannot be launched, or
