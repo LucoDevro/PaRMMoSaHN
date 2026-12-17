@@ -55,6 +55,12 @@ Homepage = "https://github.com/LucoDevro/PaRMMoSaHN"
 Repository = "https://github.com/LucoDevro/PaRMMoSaHN"
 Issues = "https://github.com/LucoDevro/PaRMMoSaHN/issues"
 
+[project.optional-dependencies]
+doc = [
+    "sphinx",
+    "pydata-sphinx-theme",
+]
+
 [project.scripts]
 # This exposes the command 'parmmosahn' to the terminal
 parmmosahn = "parmmosahn.cli:main"
