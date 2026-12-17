@@ -33,7 +33,7 @@ curation
    :undoc-members:
    :show-inheritance:
 
-polish 
+polish
 -------------------------------------
 
 .. automodule:: parmmosahn.polish
