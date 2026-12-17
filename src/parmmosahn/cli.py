@@ -198,7 +198,7 @@ def pan(genomes: Path,
         force: bool = False,
         ):
     """Build a pangenome and use its representative proteins to build a panmodel.
-
+    \f
     Args:
         genomes (Path): Directory containing input genomes.
         output (Path): Destination directory for pipeline outputs.
@@ -349,10 +349,10 @@ def project(
     force: bool = False,
 ):
     """Project strain-specific metabolic models from a panmodel.
-
+    \f
     Args:
         strains (str | Path): Directory of GenBank or protein-FASTA genomes.
-        reference (str | Path): Pangenome representative protein FASTA.
+        reference_db (str | Path): DIAMOND database of the pangenome representative proteins.
         panmodel_rxns (str | Path): Panmodel reaction table.
         panmodel_transp (str | Path): Panmodel transporter table.
         output (str | Path): Destination directory.
@@ -428,7 +428,7 @@ def evaluate(models: str | Path,
              force: bool = False,
             ):
     """Evaluate models with MEMOTE and optionally create a prefilled curation workbook.
-
+    \f
     Args:
         models (str | Path): Directory containing SBML model files.
         output (str | Path): Destination directory for MEMOTE reports.
@@ -478,7 +478,7 @@ def evaluate(models: str | Path,
 )
 def init_curation(output: str | Path, force: bool = False) -> None:
     """Create an empty curation workbook.
-
+    \f
     Args:
         output (str | Path): Destination workbook path.
         force (bool): Allow overwriting an existing workbook.
@@ -528,7 +528,7 @@ def curate(source_models: str | Path,
            force: bool = False,
           ):
     """Apply decisions from a curation workbook to a directory of models.
-
+    \f
     Args:
         source_models (str | Path): Directory containing source SBML models.
         curated_models (str | Path): Destination directory for curated models.
@@ -597,7 +597,7 @@ def polish(models: str | Path,
            force: bool = False,
           ):
     """Enrich model annotations and optionally rename SEED IDs to BiGG IDs.
-
+    \f
     Args:
         models (str | Path): Directory containing SBML models.
         output (str | Path): Destination directory for enriched models.
@@ -664,7 +664,7 @@ def convert(models: str | Path,
             force: bool = False,
            ):
     """Copy SBML models and conver to JSON and MATLAB format.
-
+    \f
     Args:
         models (str | Path): Directory containing SBML model files.
         output (str | Path): Destination directory.
@@ -737,7 +737,7 @@ def fba(models: str | Path,
         force: bool = False,
        ):
     """Run FBA and report growth and active exchange fluxes for each model.
-
+    \f
     Args:
         models (str | Path): Directory containing SBML models.
         output (str | Path): Base output path for summary and flux files.
@@ -804,7 +804,7 @@ def auxotrophy(models: str | Path,
                force: bool = False,
               ):
     """Measure growth after knocking out each medium component.
-
+    \f
     Args:
         models (str | Path): Directory containing SBML models.
         output (str | Path): Destination TSV file.
@@ -868,7 +868,7 @@ def pa(models: str | Path,
        force: bool = False,
       ):
     """Build a reaction presence/absence matrix and optionally generate a heatmap.
-
+    \f
     Args:
         models (str | Path): Directory containing SBML models.
         output (str | Path): Destination TSV file.
@@ -944,7 +944,7 @@ def panreactome(models: str | Path,
                 force: bool = False,
                ):
     """Classify panreactome reactions as core, accessory, or unique.
-
+    \f
     Args:
         models (str | Path): Directory containing SBML models.
         output (str | Path): Destination TSV file.
@@ -1011,7 +1011,7 @@ def jaccard(models: str | Path,
             force: bool = False,
            ):
     """Calculate pairwise Jaccard similarity between model reaction sets.
-
+    \f
     Args:
         models (str | Path): Directory containing SBML models.
         output (str | Path): Destination TSV file.
@@ -1070,7 +1070,7 @@ def dead_ends(models: str | Path,
               force: bool = False,
              ):
     """Report dead-end metabolite counts for each model.
-
+    \f
     Args:
         models (str | Path): Directory containing SBML models.
         output (str | Path): Destination TSV file.
@@ -1149,7 +1149,7 @@ def essentiality(models: str | Path,
                  force: bool = False,
                 ):
     """Predict essential genes using single-gene deletion FBA.
-
+    \f
     Args:
         models (str | Path): Directory containing SBML models.
         output (str | Path): Destination TSV file.
@@ -1298,7 +1298,7 @@ def _render_doctor_text(report: dict) -> None:
 )
 def doctor(json_out: bool = False):
     """Check required tools, packaged lookup tables, and host resources.
-
+    \f
     Args:
         json_out (bool): Write the report as JSON instead of formatted text.
     """
