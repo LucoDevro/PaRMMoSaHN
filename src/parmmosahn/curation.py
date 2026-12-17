@@ -593,7 +593,7 @@ def _apply_duplicate_decisions(
         decision_str = str(decision).strip()
         to_drop: list = []
 
-        match decision_str
+        match decision_str:
             case "0":
                 to_drop = [id1, id2]
             case "1":
