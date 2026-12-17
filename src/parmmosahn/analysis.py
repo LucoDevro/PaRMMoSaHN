@@ -1,11 +1,3 @@
-"""
-Optional analysis extensions for PaRMMoSaHN models.
-
-Provides comparative FBA summaries, auxotrophy screening, and reaction
-presence/absence heatmaps.  All functions work on directories of SBML models
-produced by the main pipeline and write plain TSV files.
-"""
-
 import logging
 import polars as pl
 from pathlib import Path
@@ -38,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 def _load_models(models_dir: Path) -> Iterator[tuple[str, Model]]:
-    """Load top-level SBML models one at a time.
+    """Load top-level SBML models one at a time as an iterator.
 
     Models that fail to parse are logged and skipped. Raises
     ``FileNotFoundError`` if the directory contains no top-level ``.xml`` files.
@@ -65,8 +57,8 @@ def _load_models(models_dir: Path) -> Iterator[tuple[str, Model]]:
 def _safe_optimize(model: Model, slim: bool = False) -> Optional[Solution | float]:
     """Optimise *model*, returning the solution or ``None`` on failure.
 
-    A solver error on a single pathological model must not abort a whole-cohort
-    sweep, so the exception is caught, logged, and reported as ``None`` for the
+    A solver error on a single failed model must not abort a multi-model run,
+    so the exception is caught, logged, and reported as ``None`` for the
     caller to record as an error row.
 
     Args:
@@ -88,7 +80,7 @@ def _safe_optimize(model: Model, slim: bool = False) -> Optional[Solution | floa
 def _find_exchange_rxn(model: Model, compound: str | Metabolite) -> Reaction:
     """Find an exchange reaction containing a compound.
 
-    String inputs are matched as substrings of metabolite IDs; metabolite
+    String inputs are matched as substrings of metabolite IDs. Metabolite
     objects are matched by exact membership.
 
     Args:
@@ -172,19 +164,16 @@ def fba_summary(
     threads: int = 1,
     force: bool = False,
 ) -> Path:
-    """Run FBA for each model and write a summary plus exchange flux tables.
-
-    The summary is written to the ``.summary`` sibling of ``output_path``.
-    Each strain's active exchange fluxes are written to a separate ``.flux``
-    sibling file.
+    """Run FBA for each model and write a general summary and an exchange
+    flux table for each model.
 
     Args:
         models_dir (Path): Directory containing top-level SBML ``.xml`` files.
         output_path (Path): Base path used for summary and flux outputs.
-        medium_path (Path | None): Optional CSV used to replace each model's
-            medium.
+        medium_path (Path | None): Optional medium CSV used to override each
+            model's medium.
         min_flux (float): Absolute flux threshold for reporting active exchanges.
-        threads (int): Maximum number of models to process concurrently.
+        threads (int): Number of threads to allocate.
         force (bool): Allow overwriting existing output files.
 
     Returns:
@@ -235,7 +224,7 @@ def fba_summary(
         if status == "optimal":
             for rxn in model.exchanges:
                 flux = sol.fluxes.get(rxn.id, 0.0)
-                if abs(flux) > min_flux:
+                if abs(flux) >= min_flux:
                     active.append(f"{rxn.id}\t{flux:.4f}")
         active.sort()
         
@@ -278,7 +267,6 @@ def auxotrophy_screen(
     models_dir: Path,
     output_path: Path,
     medium_path: Path | None = None,
-    threshold: float = 1e-3,
     threads: int = 1,
     force: bool = False,
 ) -> Path:
@@ -286,17 +274,14 @@ def auxotrophy_screen(
 
     Writes a TSV matrix with strains as columns and medium components as rows,
     plus a wild-type baseline row. Values are growth rates after each
-    single-component knockout; this function does not classify them using
-    ``threshold``.
+    single-component knockout.
 
     Args:
         models_dir (Path): Directory containing top-level SBML ``.xml`` files.
         output_path (Path): Destination TSV file.
         medium_path (Path | None): Optional CSV used to replace each model's
             medium.
-        threshold (float): Accepted for API compatibility; no classification
-            column is currently written.
-        threads (int): Maximum number of models to process concurrently.
+        threads (int): Number of threads to allocate for concurrent processing.
         force (bool): Allow overwriting the output file.
 
     Returns:
@@ -383,20 +368,19 @@ def auxotrophy_screen(
 # 3. Reaction Presence/Absence Heatmap
 # ---------------------------------------------------------------------------
 
-# TODO: rework efficiency (I see two matrix builds)
 def analyse_pa(
     models_dir: Path,
     output_path: Path,
     plot: Path | None = None,
     force: bool = False,
 ) -> Path:
-    """Write a reaction presence/absence matrix and optional heatmap.
+    """Write a reaction presence/absence matrix and optionally generate a heatmap.
 
     Args:
         models_dir (Path): Directory containing top-level SBML ``.xml`` files.
         output_path (Path): Destination TSV file for the matrix.
         plot (Path | None): Optional destination for a clustered heatmap.
-        force (bool): Allow overwriting output files.
+        force (bool): Allow overwriting existing output files.
 
     Returns:
         Path: Path to the presence/absence TSV.
@@ -499,10 +483,10 @@ def analyse_panreactome(
     threads: int = 1,
     force: bool = False,
 ) -> Path:
-    """Classify pan-reactome reactions and write summary statistics.
+    """Classify panreactome reactions and write summary statistics.
 
-    Reactions above ``core_threshold`` are core; those below
-    ``cloud_threshold`` are unique; the remainder are accessory. A second
+    Reactions above ``core_threshold`` are core, those below
+    ``cloud_threshold`` are unique, and the remainder are accessory. A second
     ``*_summary.tsv`` file is written next to the main classification table.
 
     Args:
@@ -512,8 +496,8 @@ def analyse_panreactome(
             reactions.
         cloud_threshold (float): Strict maximum occurrence fraction for unique
             reactions.
-        threads (int): Maximum number of reactions classified concurrently.
-        force (bool): Allow overwriting both output files.
+        threads (int): Number of threads to allocate.
+        force (bool): Allow overwriting existing output files.
 
     Returns:
         Path: Main reaction classification TSV path.
@@ -643,9 +627,9 @@ def jaccard_similarity(
     Args:
         models_dir (Path): Directory containing top-level SBML ``.xml`` files.
         output_path (Path): Destination TSV path for the similarity matrix.
-        plot_path (Path | None): Optional dendrogram image destination.
-        threads (int): Maximum number of pairwise comparisons concurrently.
-        force (bool): Allow overwriting output files.
+        plot_path (Path | None): Optional dendrogram image destination path.
+        threads (int): Number of threads to allocate.
+        force (bool): Allow overwriting existing output files.
 
     Returns:
         Path: Similarity matrix TSV path.
@@ -765,20 +749,20 @@ def gene_essentiality(
 ) -> Path:
     """Predict essential genes via single-gene deletion FBA.
 
-    A gene is classified as essential when knockout growth is below the
-    specified fraction of wild-type growth. Strains below the wild-type
+    A gene is classified as essential when the knockout growth rate is below the
+    specified fraction of the wild-type growth rate. Strains below the wild-type
     viability threshold are omitted.
 
     Args:
         models_dir (Path): Directory containing top-level SBML ``.xml`` files.
         output_path (Path): Destination TSV file.
-        medium_path (Path | None): Optional CSV used to replace each model's
+        medium_path (Path | None): Optional medium CSV used to override each model's
             medium.
         essential_fraction (float): Maximum knockout-to-wild-type growth ratio
-            for calling a gene essential.
+            for considering a gene essential.
         min_wt_growth (float): Minimum wild-type growth required for analysis.
-        threads (int): Maximum number of models to process concurrently.
-        force (bool): Allow overwriting the output file.
+        threads (int): Number of threads to allocate for concurrent processing.
+        force (bool): Allow overwriting an existing output file.
 
     Returns:
         Path: Path to the TSV file.
@@ -896,11 +880,15 @@ def find_dead_ends(
     Args:
         models_dir (Path): Directory containing top-level SBML ``.xml`` files.
         output_path (Path): Destination TSV file.
-        threads (int): Maximum number of models to process concurrently.
-        force (bool): Allow overwriting the output file.
+        threads (int): Number of threads to allocate for concurrent processing.
+        force (bool): Allow overwriting an existing output file.
 
     Returns:
         Path: Path to the TSV file.
+
+    Note:
+        PaRMMoSaHN considers groups both the dead-end metabolites and orphan
+        metabolites as identified by MEMOTE, as dead-end metabolites.
     """
     safe_init_output_file(output_path, force = force)
     
