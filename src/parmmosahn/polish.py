@@ -1,6 +1,6 @@
 """Offline annotation enrichment for FAIR-compliant metabolic models.
 
-Recovers database cross-references that gapseq and ModelPolisher don't add:
+Recovers database cross-references that gapseq didn't add:
 - Genes: NCBI protein accessions from mangled SId-safe gene IDs
 - Reactions: BRENDA from EC codes (1:1 mapping), RHEA from SEED/MetaNetX via bundled TSV
 """
@@ -25,7 +25,7 @@ logging.getLogger("cobra.medium.boundary_types").setLevel(logging.WARNING)
 # MIRIAM identifiers.org URIs (e.g. https://identifiers.org/bigg.metabolite/glc__D)
 # by cobra.io.write_sbml_model at write time. We deliberately store bare IDs in
 # the dict — this is cobrapy's convention and produces the canonical URI form
-# in the on-disk SBML. See tests/test_annotation.py for the regression test.
+# in the on-disk SBML.
 
 # SBO terms for SBML reaction/metabolite classification (MIRIAM standard)
 _SBO = {
@@ -40,7 +40,7 @@ _SBO = {
 # Pattern for gapseq-mangled gene IDs:
 #   {accession}_{version}  e.g. AEP93129_1
 # We recover {accession}.{version} as the NCBI protein accession.
-# Handles underscore-containing prefixes like NP_391935_1_1_308 → NP_391935.1
+# Handles underscore-containing prefixes like NP_391935_1 → NP_391935.1
 _GENE_ID_RE = re.compile(r"^(?P<acc>[A-Za-z]{2,3}_?\d+)_(?P<ver>\d+)$")
 
 # Exchange reaction ID pattern for gapseq/SEED models: EX_cpd#####_e0
@@ -59,10 +59,10 @@ _SEED_RXN_RE = re.compile(r"^(rxn\d+)_[a-z]\d*$")
 _SEED_TO_BIGG_COMPARTMENT = {"c0": "c", "e0": "e", "p0": "p"}
 
 # Pattern for Bakta-style gene IDs produced by PPanGGOLiN + gapseq:
-#   G_gnl_Bakta_{assembly}_{ver}_{locus}_{start}_{end}
-#   e.g. G_gnl_Bakta_GCF_000144625_1_00215_3_298
+#   G_gnl_Bakta_{tag}_{counter}
+#   e.g. G_gnl_Bakta_GCF_000144625_1_00215
 _BAKTA_GENE_ID_RE = re.compile(
-    r"^(?:G_)?gnl_Bakta_(?P<core>.+)_(?P<counter>\d+)$"
+    r"^(?:G_)?gnl_Bakta_(?P<tag>.+)_(?P<counter>\d+)$"
 )
 
 
@@ -181,7 +181,7 @@ def annotate_genes(
 
     Supports two ID formats:
     - NCBI-style: ``AEP93129_1`` → ``AEP93129.1``
-    - Bakta-style: ``G_gnl_Bakta_{label}_{gene_counter}`` → ``gnl|Bakta|{label}_{gene_counter}``
+    - Bakta-style: ``G_gnl_Bakta_{tag}_{counter}`` → ``gnl|Bakta|{tag}_{counter}``
       → looked up via *gene_mapping* dict (protein_id → RefSeq accession)
 
     Args:
@@ -207,9 +207,9 @@ def annotate_genes(
         if gene_mapping:
             bm = _BAKTA_GENE_ID_RE.match(gene.id)
             if bm:
-                core = bm.group('core')
-                gene_counter = bm.group('counter')
-                bakta_id = f'gnl|Bakta|{core}_{gene_counter}'
+                tag = bm.group('tag')
+                counter = bm.group('counter')
+                bakta_id = f'gnl|Bakta|{tag}_{counter}'
                 ncbi_acc = gene_mapping.get(bakta_id)
                 if ncbi_acc and _add_annotation(gene, "ncbiprotein", ncbi_acc):
                     count += 1
@@ -436,7 +436,7 @@ def rename_to_bigg(
 
     Three rename classes:
     - Metabolites ``cpd#####_{c0,e0,p0}`` -> ``{bigg}_{c,e,p}`` via
-      ``seed_to_bigg.tsv`` (~52 % coverage on the audit cohort).
+      ``seed_to_bigg.tsv``.
     - Exchange reactions ``EX_cpd#####_e0`` -> ``EX_{bigg}_e``, driven by the
       same metabolite mapping.
     - Internal reactions ``rxn#####_{c0,...}`` -> BiGG ID. Policy B (see
@@ -445,9 +445,9 @@ def rename_to_bigg(
       ``seed_rxn_to_bigg.tsv``.
 
     The original SEED ID is already carried in ``seed.compound`` /
-    ``seed.reaction`` for >99 % / >91 % of entities post-gapseq, so renaming
+    ``seed.reaction`` for most entities post-gapseq, so renaming
     does not lose provenance. Collisions with an ID already in the model are
-    skipped with a WARN log; running on an already-renamed model is a no-op
+    skipped with a WARN log. Running on an already-renamed model is a no-op
     (the regex match fails on BiGG-form IDs).
 
     Args:
