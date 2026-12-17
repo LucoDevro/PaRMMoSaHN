@@ -55,13 +55,13 @@ def _convert_one_model(
 def convert_models(model_dir: str | Path, output_dir: str | Path, threads: int = 1,
                    force: bool = False) -> Path:
     """
-    Copy each source SBML model into a central directory and export JSON and
+    Copy each source SBML model into a central output directory and export JSON and
     MATLAB representations alongside it.
 
     Args:
         model_dir (str | Path): Directory containing source ``.xml`` models.
         output_dir (str | Path): Destination directory for all output formats.
-        threads (int): Maximum number of models to convert concurrently.
+        threads (int): Number of threads to allocate.
         force (bool): Allow writing into an existing output directory.
 
     Returns:
